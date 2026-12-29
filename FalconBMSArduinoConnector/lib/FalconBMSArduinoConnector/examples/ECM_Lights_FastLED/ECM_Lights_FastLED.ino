@@ -13,7 +13,8 @@ CRGB ecm[NUM_LEDS];
 
 void setup() {
 
-  bms.begin();
+  Serial.begin(115200);
+  bms.begin(Serial);
 #ifdef FBAC_FASTLED
   FastLED.addLeds<WS2812, DATA_PIN, RGB>(ecm, NUM_LEDS);
   FastLED.setBrightness(20);
@@ -35,6 +36,7 @@ void loop() {
             //unpress all lit 
             case 1:
                 ecm[i] = CRGB::White;
+            break;
             //pressed no lit 
             case 2:
                 ecm[i] = CRGB::Black;

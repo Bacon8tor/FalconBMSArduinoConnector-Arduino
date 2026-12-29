@@ -30,6 +30,15 @@ The PC Companion App's Latest Release can be found here. [Latest Release](https:
 #include <FalconBMSArduinoConnector.h>
 ```
 
+## Claude Skill (AI-assisted sketches)
+
+[`skills/falcon-bms-arduino`](skills/falcon-bms-arduino) is a skill that teaches Claude how to use this library, so you can ask for things like *"make a caution panel with 32 WS2812 LEDs on a Nano"* and get a sketch, a wiring table and connection steps.
+
+* **Claude Code:** copy the `falcon-bms-arduino` folder into `~/.claude/skills/` (all projects) or `.claude/skills/` inside your project.
+* **Claude app:** zip the `falcon-bms-arduino` folder and upload it where you manage your skills.
+
+Then describe your panel: board, parts and which cockpit signals you want. Always check the wiring and pins against your own hardware before powering it up.
+
 ## Usage
 
 ### Initialization
@@ -65,7 +74,7 @@ bms.getDED();  // Request DED
 ### LightBits Example
 
 ```cpp
-bms.getLightbits(1); // checks Lightbits
+bms.getLightBits(1); // checks LightBits
 if (bms.isMasterCaution()) {
   digitalWrite(ledPin, HIGH);
 }
@@ -85,6 +94,7 @@ for(int i =0; i < 4;i++){
             //unpress all lit 
             case 1:
                 //turn all leds on
+            break;
             //pressed no lit 
             case 2:
                 //turn all leds off
@@ -177,7 +187,7 @@ float rpm;
 ### ECM
 
 ```cpp
-uint32_t ecm[4];
+uint32_t ecm[5];
 ```
 
 ### Oil Pressure
