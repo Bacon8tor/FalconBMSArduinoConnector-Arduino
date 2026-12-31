@@ -32,6 +32,7 @@ export class Board {
     this.rx = [];
     this.i2c = [];
     this.devices = new Set();
+    this.spiScreens = []; // SpiScreen objects
     this.baud = 115200;
     this.reset();
   }
@@ -69,6 +70,13 @@ export class Board {
       writeByte(v) { if (msg) msg.data.push(v); twi.completeWrite(true); },
       readByte() { twi.completeRead(0xff); },
     };
+    this.spi = new A.AVRSPI(cpu, A.spiConfig, 16e6);
+    this.spi.onByte = v => {
+      const on = this.spiScreens.filter(s => !this.level(s.cs));
+      if (on.length > 1) throw Error('two screens selected at once');
+      if (on[0]) on[0].byte(v, this.level(on[0].dc));
+      cpu.addClockEvent(() => this.spi.completeTransfer(0xff), this.spi.transferCycles);
+    };
     // Watchdog, used by the bootloaders to start the program
     this.wdt = 0;
     cpu.onWatchdogReset = () => { this.wdtStart = cpu.cycles; };
@@ -101,10 +109,44 @@ export class Board {
     if (this.fifo.length && !(cpu.data[0xc0] & 0x80)) this.usart.writeByte(this.fifo.shift(), true);
   }
   run(ms) { const end = ms * 16000; const start = this.cpu.cycles; let c = this.cpu; while (c === this.cpu ? c.cycles - start < end : false) this.step(); }
+  level([port, bit]) { return this.cpu.data[{B: 0x25, C: 0x28, D: 0x2b, L: 0x10b}[port]] >> bit & 1; }
   pin(n) { // Uno/Nano numbering: is it an output, and is it high?
     const [p, b] = n < 8 ? ['D', n] : n < 14 ? ['B', n - 8] : ['C', n - 14];
     return ['LOW', 'HIGH', 'input', 'input'][this.ports[p].pinState(b)];
   }
+}
+
+// Draws what an SPI screen would show from the bytes it receives.
+export class SpiScreen {
+  constructor(chip, cs, dc) {
+    Object.assign(this, {chip, cs, dc, w: chip === 'SSD1322' ? 256 : 128, args: [], bytes: 0});
+    this.px = new Uint8Array(this.w * 64);
+  }
+  byte(v, dc) {
+    this.bytes++;
+    if (this.chip !== 'SSD1322') {
+      const off = this.chip === 'SH1106' ? 2 : 0;
+      if (dc) { const x = this.col++ - off; if (x >= 0 && x < 128) for (let b = 0; b < 8; b++) this.px[(this.row * 8 + b) * 128 + x] = v >> b & 1; }
+      else if (v >> 4 === 0) this.col = this.col & 0xf0 | v;
+      else if (v >> 4 === 1) this.col = this.col & 0x0f | (v & 15) << 4;
+      else if (v >> 4 === 11) this.row = v & 7;
+      return;
+    }
+    if (!dc) { this.cmd = v; this.args = []; if (v === 0x5c) { this.x = this.c0; this.y = this.r0; this.half = 0; } return; }
+    if (this.cmd === 0x15) { this.args.push(v); [this.c0, this.c1] = this.args; }
+    if (this.cmd === 0x75) { this.args.push(v); [this.r0, this.r1] = this.args; }
+    if (this.cmd === 0x5c) { // 4 pixels per column address, 2 per byte
+      const x = (this.x - 28) * 4 + this.half * 2;
+      this.px[this.y * 256 + x] = v >> 4 ? 1 : 0; this.px[this.y * 256 + x + 1] = v & 15 ? 1 : 0;
+      if (this.half ^= 1) return;
+      if (++this.x > this.c1) { this.x = this.c0; if (++this.y > this.r1) this.y = this.r0; }
+    }
+  }
+  box() { // edges of what is lit: left, top, right, bottom
+    const on = [...this.px.keys()].filter(i => this.px[i]), xs = on.map(i => i % this.w), ys = on.map(i => i / this.w | 0);
+    return on.length ? [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] : null;
+  }
+  save(file) { fs.writeFileSync(file, `P1\n${this.w} 64\n${Array.from({length: 64}, (_, y) => this.px.slice(y * this.w, (y + 1) * this.w).join(' ')).join('\n')}\n`); }
 }
 
 // Simulated time: the page's waits last exactly as long as the board thinks they do.

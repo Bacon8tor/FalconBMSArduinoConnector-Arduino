@@ -1,4 +1,4 @@
-// Tests the flasher without a board:  node test/check.mjs [names|uno|nano|mega|start|full]
+// Tests the flasher without a board:  node test/check.mjs [names|uno|nano|mega|start|deduino|full]
 // Needs avr8js (npm i avr8js, or AVR8JS=<folder with node_modules>) and the
 // PlatformIO Arduino core, whose real bootloaders are used.
 import fs from 'node:fs';
@@ -6,21 +6,25 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {encode, combine, flash, firmwareFor, problem, explain, LIMITS} from '../flash.js';
-import {Board, FakePort} from './avr.mjs';
+import {Board, FakePort, SpiScreen} from './avr.mjs';
 
 const here = f => new URL(f, import.meta.url);
 const page = fs.readFileSync(here('../index.html'), 'utf8');
 const LAMPS = Object.values(eval('(' + /const LAMPS=(\{[\s\S]*?\});/.exec(page)[1] + ')')).flat();
 const GAUGES = Object.keys(eval('(' + /const GAUGES=(\{[\s\S]*?\});/.exec(page)[1] + ')'));
+const SPI = eval('(' + /const SPI=(\{[\s\S]*?\});/.exec(page)[1] + ')');
+const INDEXER = eval('(' + /const INDEXER=(\{[\s\S]*?\});/.exec(page)[1] + ')');
 const BOOT = path.join(os.homedir(), '.platformio/packages/framework-arduino-avr/bootloaders/');
 const load = fw => ({info: JSON.parse(fs.readFileSync(here(`../bin/${fw}.json`))), bin: new Uint8Array(fs.readFileSync(here(`../bin/${fw}.bin`)))});
 function build(board, items) {
   assert.equal(problem(board, items), '');
   const fw = firmwareFor(board, items), {info, bin} = load(fw);
-  return {fw, files: combine(fw, bin, info, encode(board, items, LAMPS, GAUGES, info.configSize))};
+  return {fw, files: combine(fw, bin, info, encode(board, items, LAMPS, GAUGES, info.configSize, SPI[board]))};
 }
 const led = (lamp, pin, common = 'cathode') => ({kind: 'led', lamp, pin, common});
 const servo = (value, pin, lo, hi, a0 = 10, a1 = 170) => ({kind: 'servo', value, pin, lo, hi, a0, a1});
+
+const FUEL = +/CMD_FUEL_FLOW\s*=?\s*(0x\w+)/.exec(fs.readFileSync(here('../../FalconBMSArduinoConnector/lib/FalconBMSArduinoConnector/src/FBAC_Commands.h'), 'utf8'))[1];
 
 // Plays the FBAC PC app
 class Pc {
@@ -105,7 +109,7 @@ const tests = {
   },
   async start() { // connecting must work however long the chip takes to start
     const kinds = {
-      uno: ['atmega328', {boot: BOOT + 'optiboot/optiboot_atmega328.hex', bootStart: 0x7e00}],
+      uno: ['atmega328_spi', {boot: BOOT + 'optiboot/optiboot_atmega328.hex', bootStart: 0x7e00}],
       nano: ['atmega328', {boot: BOOT + 'atmega/ATmegaBOOT_168_atmega328.hex', bootStart: 0x7800}],
       mega: ['mega2560', {mega: true, boot: BOOT + 'stk500v2/stk500boot_v2_mega2560.hex', bootStart: 0x3e000}]};
     for (const [name, [fw, opts]] of Object.entries(kinds)) for (let startup = 0; startup <= 300; startup += 20) {
@@ -113,6 +117,43 @@ const tests = {
       await assert.rejects(flash({port, fw, files: [{address: 0, data: new Uint8Array(256)}], progress() { throw Error('connected'); }}), /connected/, `${name}, ${startup} ms`);
       port.on = false;
     }
+  },
+  // DEDuino's parts. SHOTS=<folder> saves what the screens show.
+  deduino() {
+    const parts = board => [...['DED', 'Fuel flow', 'PFL'].map(show => ({kind: 'spi', show, chip: 'SSD1306', pin: SPI[board].cs[show]})),
+      {kind: 'pcf', id: 9, addr: '0x20'}, ...Object.entries(INDEXER).map(([n, l]) => led(l, 'x9.' + n, 'anode'))];
+    const at = {uno: {8: ['B', 0], 7: ['D', 7], 6: ['D', 6], 9: ['B', 1]}, mega: {53: ['B', 0], 47: ['L', 2], 46: ['L', 3], 49: ['L', 0]}};
+    for (const [board, chip, flip] of [['uno', 'SSD1306', ''], ['uno', 'SH1106', '1'], ['mega', 'SSD1306', '1'], ['mega', 'SH1106', '']]) {
+      const items = parts(board), upside = shot => { if (flip) shot.px.reverse(); return shot; };
+      items[1].chip = chip; items.slice(0, 3).forEach(i => i.flip = flip);
+      if (board === 'uno') items.push(led('Hook', '10'), led('Hook', '5')); // 10 is the SPI unit's own select pin
+      const {fw, files} = build(board, items), b = new Board({mega: board === 'mega', flash: files[0].data});
+      assert.equal(fw, board === 'uno' ? 'atmega328_spi' : 'mega2560');
+      b.devices.add(0x20);
+      const [ded, ff, pfl] = b.spiScreens = items.slice(0, 3).map(i => new SpiScreen(i.show === 'Fuel flow' ? i.chip : 'SSD1322', at[board][i.pin], at[board][SPI[board].dc]));
+      const pc = new Pc(b), save = (s, n) => process.env.SHOTS && s.save(`${process.env.SHOTS}/${board}_${chip}${flip}_${n}.pbm`);
+      b.run(2000); save(ded, 'test');
+      assert(ded.box() && ff.box() && pfl.box(), 'light test text');
+      b.run(2500); pc.connect();
+      pc.ded = ['  UHF  292.30   STPT  2  ', '                        ', '  VHF  122.10   10:42:13', '                        ', 'M1 3 C  6400   MAN  T 75X'].map(l => l.slice(0, 24)).join('');
+      pc.values[FUEL] = 12340; pc.lights[0] = 0; b.run(1500);
+      [ded, ff, pfl].forEach(upside);
+      ['ded', 'ff', 'pfl'].forEach((n, k) => save([ded, ff, pfl][k], n));
+      const [x0, y0, x1, y1] = ded.box();
+      assert(x0 >= 8 && x1 <= 248 && y0 >= 0 && y1 <= 63 && y1 > 50 && x1 > 200, `DED text at ${ded.box()}`);
+      assert.deepEqual(pfl.px, ded.px);
+      const quiet = ded.bytes; b.run(500); assert.equal(ded.bytes, quiet, 'redrawn only on change');
+      if (process.env.SHOTS) { // how long one new DED line takes
+        pc.ded = pc.ded.replace('292', '305'); let ms = 0, n = ded.bytes; while (ded.bytes < n + 9000 && ms < 2000) { b.run(5); ms += 5; } console.log(`  ${board}: DED updated in ${ms} ms`);
+      }
+      pc.lights = [0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff]; b.run(600);
+      assert.equal(b.i2c.filter(m => m.addr === 0x20).at(-1).data[0], 0x18, 'indexer lights on P0-P2 and P5-P7');
+      if (board === 'uno') assert.deepEqual([b.pin(10), b.pin(5)], ['HIGH', 'HIGH']);
+    }
+    assert.match(problem('uno', [...parts('uno'), servo('FTIT', '3', 0, 1)]), /only has memory/);
+    assert.equal(problem('mega', [...parts('mega'), servo('FTIT', '3', 0, 1)]), '');
+    // The most an Uno can hold next to three screens
+    memory([...parts('uno').slice(0, 3), ...[1, 2, 3, 4].flatMap(p => [{kind: 'pcf', id: p, addr: '0x2' + p}, ...Array.from({length: 8}, (_, n) => led(LAMPS[p * 8 + n], `x${p}.${n}`, 'anode'))]), ...['2', '3', '4', '5', '10', 'A0', 'A1', 'A2', 'A3'].map((p, n) => led(LAMPS[n], p))], 'uno');
   },
   full() { // the most an Uno can hold, to see how close memory gets
     const F = p => Array.from({length: 8}, (_, n) => led(LAMPS[(p * 8 + n) % LAMPS.length], `x${p}.${n}`, 'anode'));

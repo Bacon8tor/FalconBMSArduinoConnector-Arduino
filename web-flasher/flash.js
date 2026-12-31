@@ -7,6 +7,7 @@ const hex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join('
 export const LIMITS = {
   atmega328: {servos: 6, strips: 1, leds: 16},
   atmega328_noscreen: {servos: 6, strips: 1, leds: 64},
+  atmega328_spi: {servos: 0, strips: 0, leds: 0},
   mega2560: {servos: 12, strips: 4, leds: 64},
   esp32: {servos: 6, strips: 2, leds: 64}, esp32s3: {servos: 6, strips: 2, leds: 64},
   esp32c3: {servos: 6, strips: 2, leds: 64}, esp32s2: {servos: 6, strips: 2, leds: 64},
@@ -16,13 +17,17 @@ const CHIP = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32s2:
 
 export function firmwareFor(board, items) {
   const fw = FIRMWARE[board];
-  return fw === 'atmega328' && !items.some(i => i.kind === 'screen') ? 'atmega328_noscreen' : fw;
+  const has = k => items.some(i => i.kind === k);
+  return fw !== 'atmega328' || has('screen') && !has('spi') ? fw : has('spi') ? 'atmega328_spi' : 'atmega328_noscreen';
 }
 
 // Why this set of parts can't run on the board, or '' if it can.
 export function problem(board, items) {
   if (!items.length) return 'Add some hardware first.';
-  const max = LIMITS[firmwareFor(board, items)], count = k => items.filter(i => i.kind === k);
+  const fw = firmwareFor(board, items);
+  if (fw === 'atmega328_spi' && items.some(i => ['screen', 'servo', 'strip'].includes(i.kind)))
+    return 'With SPI screens, an Uno or Nano only has memory left for LEDs and expanders. Remove the I2C screen, servos and LED strips, or use a Mega or ESP32.';
+  const max = LIMITS[fw], count = k => items.filter(i => i.kind === k);
   const over = (n, m, what) => `This board can run ${m} ${what}. Remove ${n - m}.`;
   if (count('servo').length > max.servos) return over(count('servo').length, max.servos, 'servo gauges');
   if (count('strip').length > max.strips) return over(count('strip').length, max.strips, max.strips > 1 ? 'LED strips' : 'LED strip');
@@ -47,8 +52,9 @@ export function crc16(data) {
   return crc;
 }
 
-// lamps and gauges are the page's names, in the firmware's order.
-export function encode(board, items, lamps, gauges, size) {
+// lamps and gauges are the page's names, in the firmware's order. spi holds the
+// pins this board's SPI screens share.
+export function encode(board, items, lamps, gauges, size, spi) {
   const lamp = name => {
     if (!name) return 0x80;
     const n = lamps.indexOf(name);
@@ -72,6 +78,10 @@ export function encode(board, items, lamps, gauges, size) {
       add(4, [pin(i.pin), g, Math.round(i.a0), Math.round(i.a1), ...float(i.lo), ...float(i.hi)]);
     }
     if (i.kind === 'screen') add(5, [parseInt(i.addr, 16), ['SSD1306', 'SSD1309', 'SH1106'].indexOf(i.chip), i.show === 'PFL' ? 1 : 0]);
+    if (i.kind === 'spi') {
+      const show = ['DED', 'PFL', 'Fuel flow'].indexOf(i.show);
+      add(6, [show < 2 ? 0 : i.chip === 'SH1106' ? 2 : 1, show, pin(i.pin), pin(spi.dc), i.rst ? pin(i.rst) : 255, i.flip ? 1 : 0, pin(spi.sck), pin(spi.mosi)]);
+    }
   }
   if (out.length + 12 > size) throw Error('That is more hardware than this board has room for. Remove some parts.');
   const crc = crc16(out), block = new Uint8Array(size).fill(0xff);

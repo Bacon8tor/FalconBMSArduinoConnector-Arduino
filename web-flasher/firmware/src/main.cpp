@@ -7,20 +7,28 @@
 //   2 PCF8574   [address] [lamp for P0..P7]           (LEDs lit when LOW)
 //   3 WS2812    [pin] [brightness] then per LED [lamp] [colour]
 //   4 servo     [pin] [gauge] [angle at low] [angle at high] [low:f32] [high:f32]
-//   5 screen    [address] [chip] [0 = DED, 1 = PFL]
+//   5 I2C screen [address] [chip] [0 = DED, 1 = PFL]
+//   6 SPI screen [0 = SSD1322 256x64, 1 = SSD1306, 2 = SH1106] [0 = DED, 1 = PFL,
+//                2 = fuel flow] [select] [A0/DC] [reset, 255 = none] [1 = upside down]
+//                [clock] [data]                 (clock and data are for ESP32)
 // Lamps are 0x80 + their number in LAMPS below, 0x80 = not used.
 #include <Arduino.h>
 #include <Wire.h>
+#include <SPI.h>
 #ifndef NO_SCREEN
 #include <U8g2lib.h>
 #define FBAC_FONT_U8G2
 #endif
+#ifndef NO_SERVO_OR_STRIP
 #include <Adafruit_NeoPixel.h>
 #ifdef ESP32
 #include <ESP32Servo.h>
-#include <esp_partition.h>
 #else
 #include <Servo.h>
+#endif
+#endif
+#ifdef ESP32
+#include <esp_partition.h>
 #endif
 #include <FalconBMSArduinoConnector.h>
 
@@ -33,6 +41,13 @@ const uint8_t SERVO_LIMIT = 12, STRIP_LIMIT = 4;
 #else
 const uint16_t CFG_SIZE = 512;
 const uint8_t SERVO_LIMIT = 6, STRIP_LIMIT = 1;
+#endif
+#ifdef NO_I2C_SCREEN
+const uint8_t SCREEN_LIMIT = 3;
+#elif defined(NO_SPI_SCREEN)
+const uint8_t SCREEN_LIMIT = 1;
+#else
+const uint8_t SCREEN_LIMIT = 4;
 #endif
 const uint8_t CFG_DATA = 12;
 
@@ -161,8 +176,10 @@ enum Mode : uint8_t
 
 static bool ready = false;
 static uint16_t cfgEnd;
+#ifndef NO_SERVO_OR_STRIP
 static Servo servos[SERVO_LIMIT];
 static Adafruit_NeoPixel *strips[STRIP_LIMIT];
+#endif
 
 static bool settingsOk()
 {
@@ -210,7 +227,9 @@ static void writeExpander(uint8_t addr, uint8_t value)
 
 static void showLamps(Mode mode)
 {
+#ifndef NO_SERVO_OR_STRIP
   uint8_t strip = 0;
+#endif
   for (uint16_t i = CFG_DATA; i < cfgEnd; i += 2 + cfg(i + 1))
   {
     const uint16_t d = i + 2;
@@ -224,6 +243,7 @@ static void showLamps(Mode mode)
           v &= ~(1 << p);
       writeExpander(cfg(d), v);
     }
+#ifndef NO_SERVO_OR_STRIP
     else if (cfg(i) == 3 && strip < STRIP_LIMIT)
     {
       Adafruit_NeoPixel *s = strips[strip++];
@@ -247,9 +267,13 @@ static void showLamps(Mode mode)
       if (changed) // sending blocks interrupts on AVR, so only when needed
         s->show();
     }
+#endif
   }
 }
 
+#ifdef NO_SERVO_OR_STRIP
+static void moveServos(uint8_t) {}
+#else
 static float readGauge(uint8_t g)
 {
   switch (g)
@@ -300,67 +324,169 @@ static void moveServos(uint8_t at)
     servos[n++].writeMicroseconds(544 + (int)((a0 + f * (a1 - a0)) * (2400 - 544) / 180));
   }
 }
+#endif
 
 #ifdef NO_SCREEN
 static void message(const char *) {}
-static void showScreen(bool) {}
+static void showScreens(bool) {}
 #else
+// One display object and one page buffer serve every screen, to save memory.
+// useScreen() points them at a screen; that sends nothing to it.
+enum Show : uint8_t
+{
+  DED,
+  PFL,
+  FUEL_FLOW
+};
+struct Screen
+{
+  uint16_t at; // its settings
+  uint16_t last; // what it shows now, to redraw only on change
+};
 static U8G2 oled;
-static bool hasScreen = false;
-static uint8_t screenShow;
+static Screen screens[SCREEN_LIMIT];
+static uint8_t screenCount = 0;
+#ifdef NO_SPI_SCREEN
+static uint8_t page[128];
+#else
+static uint8_t page[256];
+#endif
 
-static void startScreen(uint8_t addr, uint8_t chip)
+static bool isSpi(const Screen &s) { return cfg(s.at - 2) == 6; }
+static uint8_t shows(const Screen &s) { return cfg(s.at + (isSpi(s) ? 1 : 2)); }
+static bool isWide(const Screen &s) { return isSpi(s) && cfg(s.at) == 0; }
+
+static void useScreen(const Screen &s)
 {
   u8g2_t *u = oled.getU8g2();
-  if (chip == 0)
-    u8g2_Setup_ssd1306_i2c_128x64_noname_1(u, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
-  else if (chip == 1)
-    u8g2_Setup_ssd1309_i2c_128x64_noname0_1(u, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+  u8x8_t *x = oled.getU8x8();
+  const uint8_t chip = cfg(s.at + (isSpi(s) ? 0 : 1));
+  (void)chip;
+#ifndef NO_SPI_SCREEN
+  if (isSpi(s))
+  {
+    if (chip == 0)
+      u8g2_SetupDisplay(u, u8x8_d_ssd1322_nhd_256x64, u8x8_cad_011, u8x8_byte_arduino_hw_spi, u8x8_gpio_and_delay_arduino);
+    else
+      u8g2_SetupDisplay(u, chip == 1 ? u8x8_d_ssd1306_128x64_noname : u8x8_d_sh1106_128x64_noname, u8x8_cad_001, u8x8_byte_arduino_hw_spi, u8x8_gpio_and_delay_arduino);
+    u8x8_SetPin_4Wire_HW_SPI(x, cfg(s.at + 2), cfg(s.at + 3), cfg(s.at + 4)); // reset 255 = not connected
+    x->bus_clock = x->display_info->sck_clock_hz;
+    u8g2_SetupBuffer(u, page, 1, u8g2_ll_hvline_vertical_top_lsb, cfg(s.at + 5) ? U8G2_R2 : U8G2_R0);
+  }
+#endif
+#ifndef NO_I2C_SCREEN
+  if (!isSpi(s))
+  {
+    u8g2_SetupDisplay(u, chip == 0 ? u8x8_d_ssd1306_128x64_noname : chip == 1 ? u8x8_d_ssd1309_128x64_noname0 : u8x8_d_sh1106_128x64_noname,
+                      u8x8_cad_ssd13xx_fast_i2c, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
+    u8x8_SetPin_HW_I2C(x, U8X8_PIN_NONE, U8X8_PIN_NONE, U8X8_PIN_NONE);
+    x->bus_clock = x->display_info->i2c_bus_clock_100kHz * 100000UL;
+    oled.setI2CAddress(cfg(s.at) << 1);
+    u8g2_SetupBuffer(u, page, 1, u8g2_ll_hvline_vertical_top_lsb, U8G2_R0);
+  }
+#endif
+#ifndef NO_SPI_SCREEN
+  if (isWide(s))
+    oled.setFont(FalconDED_wide);
   else
-    u8g2_Setup_sh1106_i2c_128x64_noname_1(u, U8G2_R0, u8x8_byte_arduino_hw_i2c, u8x8_gpio_and_delay_arduino);
-  u8x8_SetPin_HW_I2C(oled.getU8x8(), U8X8_PIN_NONE, U8X8_PIN_NONE, U8X8_PIN_NONE);
-  oled.setI2CAddress(addr << 1);
+#endif
+    oled.setFont(u8g2_font_FBAC_DED_FONT_5x8_tf);
+}
+
+static void addScreen(uint16_t at)
+{
+  if (screenCount >= SCREEN_LIMIT)
+    return;
+  Screen &s = screens[screenCount++];
+  s.at = at;
+  useScreen(s);
   oled.begin();
-  oled.setFont(u8g2_font_FBAC_DED_FONT_5x8_tf);
-  hasScreen = true;
 }
 
 static void message(const char *text)
 {
-  if (!hasScreen)
-    return;
+  for (uint8_t n = 0; n < screenCount; n++)
+  {
+    useScreen(screens[n]);
+    const uint8_t x = (oled.getDisplayWidth() - oled.getStrWidth(text)) / 2;
+    oled.firstPage();
+    do
+    {
+      oled.drawStr(x, 36, text);
+    } while (oled.nextPage());
+  }
+}
+
+#ifndef NO_SPI_SCREEN
+// Five digits like the real gauge: the hundreds roll, the last two stay 0.
+static void drawFuelFlow(uint16_t tens)
+{
+  const uint8_t H = 31, MID = 32;
+  const uint8_t hundreds = tens / 10 % 10;
+  const int16_t roll = tens % 10 * 30 / 10;
+  oled.setFont(fuelflow_u8g2);
+  oled.setFontPosCenter();
   oled.firstPage();
   do
   {
-    oled.drawStr((128 - oled.getStrWidth(text)) / 2, 36, text);
+    oled.drawGlyph(15, MID, '0' + tens / 1000 % 10);
+    oled.drawGlyph(36, MID, '0' + tens / 100 % 10);
+    for (int8_t k = -1; k <= 2; k++)
+      oled.drawGlyph(57, MID - k * H + roll, '0' + (hundreds + 10 + k) % 10);
+    oled.drawGlyph(78, MID, '0');
+    oled.drawGlyph(99, MID, '0');
   } while (oled.nextPage());
 }
+#endif
 
-static void showScreen(bool force)
+static void showText(Screen &s, bool force)
 {
-  static uint16_t last;
-  if (!hasScreen)
-    return;
-  if (screenShow == 0)
+  if (shows(s) == DED)
     bms.getDED();
   else
     bms.getPFL();
-  char(*lines)[27] = screenShow == 0 ? bms.dedLines : bms.pflLines;
+  char(*lines)[27] = shows(s) == DED ? bms.dedLines : bms.pflLines;
   uint16_t sum = 1;
   for (uint8_t i = 0; i < 5; i++)
     for (uint8_t k = 0; k < 24; k++)
       sum = sum * 31 + (uint8_t)lines[i][k];
-  if (sum == last && !force)
+  if (sum == s.last && !force)
     return;
-  last = sum;
+  s.last = sum;
+  useScreen(s);
+  const bool wide = isWide(s);
   oled.firstPage();
   do
   {
     for (uint8_t i = 0; i < 5; i++)
-      oled.drawStr((128 - oled.getStrWidth(lines[i])) / 2, (i + 1) * 11, lines[i]);
+      if (wide) // 24 characters of 10 pixels, centred on 256
+        oled.drawStr(8, i * 12 + 12, lines[i]);
+      else
+        oled.drawStr((128 - oled.getStrWidth(lines[i])) / 2, (i + 1) * 11, lines[i]);
   } while (oled.nextPage());
 }
 
+static void showScreens(bool force)
+{
+  for (uint8_t n = 0; n < screenCount; n++)
+  {
+    Screen &s = screens[n];
+#ifndef NO_SPI_SCREEN
+    if (shows(s) == FUEL_FLOW)
+    {
+      bms.getFuelFlow();
+      const uint16_t tens = constrain(bms.fuelFlow, 0.0f, 99990.0f) / 10;
+      if (tens == s.last && !force)
+        continue;
+      s.last = tens;
+      useScreen(s);
+      drawFuelFlow(tens);
+      continue;
+    }
+#endif
+    showText(s, force);
+  }
+}
 #endif
 
 void setup()
@@ -382,7 +508,29 @@ void setup()
 #endif
   }
 
+#if !defined(NO_SCREEN) && !defined(NO_SPI_SCREEN)
+  // Before the other pins: on AVR it takes over 10 to 13 (Mega: 50 to 53)
+  for (uint16_t i = CFG_DATA; i < cfgEnd; i += 2 + cfg(i + 1))
+    if (cfg(i) == 6)
+    {
+#ifdef ESP32
+      SPI.begin(cfg(i + 8), -1, cfg(i + 9));
+#else
+      SPI.begin();
+#endif
+      break;
+    }
+  // Every screen off the bus before the first one is set up
+  for (uint16_t i = CFG_DATA; i < cfgEnd; i += 2 + cfg(i + 1))
+    if (cfg(i) == 6)
+    {
+      digitalWrite(cfg(i + 4), HIGH);
+      pinMode(cfg(i + 4), OUTPUT);
+    }
+#endif
+#ifndef NO_SERVO_OR_STRIP
   uint8_t strip = 0, servo = 0;
+#endif
   for (uint16_t i = CFG_DATA; i < cfgEnd; i += 2 + cfg(i + 1))
   {
     const uint16_t d = i + 2;
@@ -392,6 +540,7 @@ void setup()
       digitalWrite(cfg(d), cfg(d + 1) == 1); // off level first, so it doesn't flash
       pinMode(cfg(d), OUTPUT);
       break;
+#ifndef NO_SERVO_OR_STRIP
     case 3:
       if (strip < STRIP_LIMIT)
       {
@@ -403,10 +552,15 @@ void setup()
       if (servo < SERVO_LIMIT)
         servos[servo++].attach(cfg(d), 544, 2400);
       break;
+#endif
 #ifndef NO_SCREEN
+#ifndef NO_I2C_SCREEN
     case 5:
-      screenShow = cfg(d + 2);
-      startScreen(cfg(d), cfg(d + 1));
+#endif
+#ifndef NO_SPI_SCREEN
+    case 6:
+#endif
+      addScreen(d);
       break;
 #endif
     }
@@ -436,7 +590,7 @@ void loop()
     bms.checkAllLights();
     showLamps(LIVE);
     moveServos(2);
-    showScreen(!was);
+    showScreens(!was);
   }
   else if (was)
   {

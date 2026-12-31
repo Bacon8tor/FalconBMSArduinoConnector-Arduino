@@ -16,6 +16,14 @@ node serve.mjs
 Open http://localhost:8080 in Chrome or Edge on a computer. Flashing needs a web
 address, so opening `index.html` as a file only shows the pin picker.
 
+## DEDuino
+
+**Set up for DEDuino** fills in the parts of [DEDuino](https://github.com/uriba107/deduino):
+its 256x64 SSD1322 DED, fuel flow screen and I2C indexer board. On an Uno the pins
+match the DEDuino shield. This is the FBAC program running on DEDuino's hardware, so
+it needs the FBAC PC app, not the DEDuino one. DEDuino's Micro and Due boards, caution
+panel, glareshield and older SPI lights aren't supported.
+
 ## What's here
 
 | File | What it does |

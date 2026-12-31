@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=B612:wght@400;700&display=swap">
 <style>
 :root{color-scheme:light;--panel:#3f4547;--deep:#2c3133;--paper:#fbfbf8;--ink:#1d2122;--soft:#565e60;--line:#c4c9c6;--go:#1f6b45;
---led:#ffb52e;--strip:#ff8fa3;--servo:#7fd0ff;--screen:#8df08a;--pcf:#d0adff}
+--led:#ffb52e;--strip:#ff8fa3;--servo:#7fd0ff;--screen:#8df08a;--pcf:#d0adff;--spi:#5fe3d0}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 B612,Verdana,sans-serif}
 button,select,input{font:inherit;color:inherit;min-height:44px;border-radius:6px}
@@ -30,6 +30,9 @@ p{margin:0 0 12px;max-width:62ch}
 .boards input:focus-visible+span{outline:3px solid #0b72c4;outline-offset:2px}
 .add{display:flex;flex-wrap:wrap;gap:8px}
 .add button{background:#fff;border:2px solid var(--line);padding:6px 14px;font-weight:700}
+.preset{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:0 0 14px;font-size:14px;color:var(--soft)}
+.preset span{flex:1 1 220px}
+.preset button:not(.x){background:#fff;border:2px solid var(--ink);padding:6px 14px;font-weight:700;font-size:16px}
 .add button:hover:not(:disabled){border-color:var(--ink)}
 button:disabled{opacity:.5;cursor:not-allowed}
 input[aria-invalid=true]{border:2px solid #b3261e}
@@ -78,7 +81,7 @@ svg text{font-family:B612,Verdana,sans-serif}
 </style>
 </head>
 <body>
-<p class="note">Test version: so far only the Arduino Uno has been flashed for real. Nano and Mega have only been tested in simulation, and ESP32 flashing hasn't been tested yet.</p>
+<p class="note">Test version: so far only the Arduino Uno has been flashed for real. Nano and Mega have only been tested in simulation, and ESP32 flashing hasn't been tested yet. The DEDuino screens have only been tested in simulation.</p>
 <main>
 <section class="form">
   <h1>Build your cockpit panel</h1>
@@ -86,6 +89,7 @@ svg text{font-family:B612,Verdana,sans-serif}
   <h2>Board</h2>
   <div class="boards" id="boards" role="radiogroup" aria-label="Board"></div>
   <h2>Hardware</h2>
+  <div class="preset"><button id="deduino">Set up for DEDuino</button><span id="dednote"></span><button class="x" id="undo" hidden>Undo</button></div>
   <div class="add" id="add"></div>
   <ul id="items"></ul>
 </section>
@@ -113,7 +117,19 @@ const LAMPS={
  'Power':['FLCS PMG','Main Gen','Standby Gen','EPU Gen','EPU PMG','To FLCS','FLCS Relay','Battery Fail','EPU Run','JFS Run','Hydrazine','Air']};
 const F16=['FLT Control Sys','Elec Sys','Probe Heat','CADC','Stores Config','ATF Not Engaged','Fwd Fuel Low','Aft Fuel Low','Engine Fault','SEC','Fuel Oil Hot','Inlet Icing','Overheat','','BUC','','Avionics Fault','Equip Hot','Radar Alt','IFF','','','','','Seat Not Armed','NWS Fail','Anti Skid','Hook','Oxy Low','Cabin Press','',''];
 const GAUGES={'Engine RPM':[0,100,'%'],'FTIT':[0,1200,'°C'],'Oil pressure':[0,100,''],'Nozzle position':[0,100,'%'],'Fuel flow':[0,80000,'lb/hr'],'Hydraulic pressure A':[0,4000,'psi'],'Hydraulic pressure B':[0,4000,'psi'],'EPU fuel':[0,100,'%'],'Cabin altitude':[0,50000,'ft'],'Airspeed':[0,800,'knots'],'Speed brake':[0,1,'']};
-const KINDS={led:'LED',strip:'WS2812 LED strip',servo:'Servo gauge',screen:'DED or PFL screen',pcf:'PCF8574 expander'};
+const KINDS={led:'LED',strip:'WS2812 LED strip',servo:'Servo gauge',screen:'DED or PFL screen',pcf:'PCF8574 expander',spi:'SPI screen (DEDuino)'};
+// SPI screens share these pins; each also has its own CS pin, normally the one in cs. The Uno's match the DEDuino shield.
+const SPI={
+ uno:{sck:'13',mosi:'11',miso:'12',dc:'9',cs:{DED:'8',PFL:'6','Fuel flow':'7'}},
+ nano:{sck:'13',mosi:'11',miso:'12',dc:'9',cs:{DED:'8',PFL:'6','Fuel flow':'7'}},
+ mega:{sck:'52',mosi:'51',miso:'50',dc:'49',cs:{DED:'53',PFL:'47','Fuel flow':'46'}},
+ esp32:{sck:'18',mosi:'23',dc:'16',cs:{DED:'5',PFL:'13','Fuel flow':'4'}},
+ esp38:{sck:'18',mosi:'23',dc:'16',cs:{DED:'5',PFL:'13','Fuel flow':'4'}},
+ s3:{sck:'12',mosi:'11',dc:'14',cs:{DED:'10',PFL:'47','Fuel flow':'21'}},
+ c3:{sck:'4',mosi:'6',dc:'5',cs:{DED:'7',PFL:'3','Fuel flow':'10'}},
+ s2:{sck:'7',mosi:'11',dc:'9',cs:{DED:'12',PFL:'8','Fuel flow':'10'}}};
+// DEDuino's indexer board: a PCF8574 at 0x20, AOA lights on P0-P2 and refuel lights on P5-P7.
+const INDEXER={0:'AOA Above',1:'AOA On Speed',2:'AOA Below',5:'Refuel RDY',6:'Refuel AR/NWS',7:'Refuel DISC'};
 
 const CLASSIC='4 13 14 16 17 18 19 21 22 23 25 26 27 32 33 2 5 15'.split(' ');
 function column(b){
@@ -147,7 +163,7 @@ const BOARDS={
 const WHY={usb:'is used by the USB link to your PC',input:'can only read signals, so it can\'t drive LEDs or gauges',boot:'affects how the board starts up, so it\'s best left alone',flash:'may be wired to the board\'s memory'};
 const why=(b,p)=>{const k=Object.entries(BOARDS[b].no||{}).find(([,l])=>l.split(' ').includes(p));return k?WHY[k[0]]:'is a power or control pin'};
 
-let next=1, board='uno', active=1, msg='';
+let next=1, board='uno', active=1, msg='', undo=null;
 let items=[{id:next++,kind:'led',common:'cathode',lamp:'Master Caution',pin:'4'},{id:next++,kind:'led',common:'cathode',lamp:'Missile Launch',pin:'5'},{id:next++,kind:'servo',value:'Engine RPM',lo:0,hi:100,a0:10,a1:170,pin:'9'},{id:next++,kind:'screen',show:'DED',chip:'SSD1306',addr:'0x3C',pin:null}];
 
 const B=()=>BOARDS[board];
@@ -155,6 +171,11 @@ const screen=()=>items.find(i=>i.kind==='screen');
 // Screens and PCF8574 expanders share the board's two I2C pins.
 const bus=i=>i.kind==='screen'||i.kind==='pcf';
 const onBus=()=>items.filter(bus);
+const spis=()=>items.filter(i=>i.kind==='spi');
+const spiPins=k=>[SPI[k].sck,SPI[k].mosi,SPI[k].dc,SPI[k].miso].filter(Boolean);
+const keyOf=b=>Object.keys(BOARDS).find(k=>BOARDS[k]===b);
+// Pins that this set of parts shares, so no single part can have them.
+const shared=(b,set)=>[...(set.some(bus)?b.i2c:[]),...(set.some(i=>i.kind==='spi')?spiPins(keyOf(b)):[])];
 // An LED on an expander has a pin like 'x7.3': the expander's id, then P3.
 const exps=()=>items.filter(i=>i.kind==='pcf');
 const expOf=p=>exps().find(e=>String(p).startsWith(`x${e.id}.`));
@@ -177,38 +198,40 @@ function readAddr(i,text){
 }
 const chipOf=e=>Object.keys(ADDR).find(k=>ADDR[k].includes(e.addr));
 const jumpers=e=>{const n=parseInt(e.addr,16)&7;return [2,1,0].map(k=>`A${k} ${n>>k&1?'HIGH':'LOW'}`).join(', ')};
-const owner=p=>B().i2c.includes(p)&&onBus().length?onBus().find(i=>i.id===active)||onBus()[0]:items.find(i=>i.pin===p);
+const owner=p=>B().i2c.includes(p)&&onBus().length?onBus().find(i=>i.id===active)||onBus()[0]:spis().length&&spiPins(board).includes(p)?spis().find(i=>i.id===active)||spis()[0]:items.find(i=>i.pin===p||(i.rst&&i.rst===p));
 // How many parts too many this set is for a board. Only LEDs can go on an expander.
 function short(b,set){
- const leds=set.filter(i=>i.kind==='led').length, rest=set.filter(i=>!bus(i)&&i.kind!=='led').length;
- const room=b.free.length-(set.some(bus)?i2cFree(b):0);
+ const leds=set.filter(i=>i.kind==='led').length, rest=set.filter(i=>!bus(i)&&i.kind!=='led').length+set.filter(i=>i.rst).length;
+ const room=b.free.length-shared(b,set).filter(p=>b.free.includes(p)).length;
  return Math.max(0,rest-room,rest+leds-room-8*set.filter(i=>i.kind==='pcf').length);
 }
-const i2cFree=b=>b.i2c.filter(p=>b.free.includes(p)).length; // pins a screen takes away from other parts
 const freePin=()=>B().free.find(p=>!owner(p)&&!B().i2c.includes(p))||B().free.find(p=>!owner(p));
 const title=i=>i.kind==='led'?i.lamp:i.kind==='servo'?i.value:i.kind==='strip'?'LED strip':i.kind==='pcf'?`${chipOf(i)} ${i.addr}`:i.show+' screen';
+const role=(i,p)=>{const s=SPI[board];return p===i.pin?title(i)+' CS':p===i.rst?title(i)+' reset':{[s.sck]:'SCK screens',[s.mosi]:'MOSI screens',[s.dc]:'A0/DC screens',[s.miso]:'keep free'}[p]};
 const label=p=>expOf(p)?`${expOf(p).addr} ${port(p)}`:/^\d/.test(p)?(B().group==='ESP32'?'GPIO '+p:'Pin '+p):p;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 // Moves any part whose pin no longer works on this board or clashes with another part.
 function settle(){
- const taken=new Set(onBus().length?B().i2c:[]), lost=[], moved=new Set(), notes=[];
+ const taken=new Set(shared(B(),items)), lost=[], moved=new Set(), notes=[];
  for(const i of items){if(bus(i))continue;
+  if(i.kind==='spi'&&!B().free.includes(i.pin)&&!owner(SPI[board].cs[i.show])){if(i.pin)moved.add(i);i.pin=SPI[board].cs[i.show]}
   const ok=B().free.includes(i.pin)||(i.kind==='led'&&expOf(i.pin));
   if(ok&&!taken.has(i.pin))taken.add(i.pin);else{if(i.pin)moved.add(i);i.pin=null;lost.push(i)}}
  // Parts that can't use an expander pick first. If the board is full, an LED makes room.
  lost.sort((a,b)=>(a.kind==='led')-(b.kind==='led'));
  for(const i of lost){i.pin=freePin()||(i.kind==='led'?freeExp():null);
   if(!i.pin){const l=items.find(x=>x.kind==='led'&&x.pin&&!expOf(x.pin)), p=freeExp();if(l&&p){i.pin=l.pin;l.pin=p;moved.add(l)}}}
+ for(const i of spis())if(i.rst&&(!B().free.includes(i.rst)||taken.has(i.rst)||items.some(x=>x.pin===i.rst||(x!==i&&x.rst===i.rst)))){i.rst='';i.rst=freePin()||'';notes.push(`${title(i)} reset moved to ${i.rst?label(i.rst):'Not connected'}.`)}
  const m=[...moved];
  if(m.length>3)notes.unshift(`${m.length} parts moved to other pins. Check the list below.`);else notes.unshift(...m.map(i=>`${title(i)} moved to ${label(i.pin)}.`));
  return notes.join(' ');
 }
 const opt=(v,cur,text=v,off='')=>`<option value="${esc(v)}"${v===cur?' selected':''}${off?' disabled':''}>${esc(text)}</option>`;
 const lampOpts=(cur,none)=>(none?opt('',cur,'Not used'):'')+Object.entries(LAMPS).map(([g,l])=>`<optgroup label="${g}">${l.map(x=>opt(x,cur)).join('')}</optgroup>`).join('');
-const pinOpts=(i,l,name)=>l.map(p=>{const o=owner(p), off=o&&o!==i;return opt(p,i.pin,name(p)+(off?` (${title(o)})`:''),off)}).join('');
+const pinOpts=(i,l,name,k='pin')=>l.map(p=>{const o=owner(p), off=o&&(o!==i||p!==i[k]);return opt(p,i[k],name(p)+(off?` (${title(o)})`:''),off)}).join('');
 const pinSel=i=>{const board=pinOpts(i,B().free,label), ex=i.kind==='led'?exps():[];
- return `<label>${i.kind==='strip'?'Data pin':'Pin'}<select id="pin${i.id}" data-k="pin">${ex.length?`<optgroup label="Board">${board}</optgroup>`+ex.map(e=>`<optgroup label="${title(e)}">${pinOpts(i,expPins(e),label)}</optgroup>`).join(''):board}</select></label>`};
+ return `<label>${i.kind==='strip'?'Data pin':i.kind==='spi'?'Select pin (CS)':'Pin'}<select id="pin${i.id}" data-k="pin">${ex.length?`<optgroup label="Board">${board}</optgroup>`+ex.map(e=>`<optgroup label="${title(e)}">${pinOpts(i,expPins(e),label)}</optgroup>`).join(''):board}</select></label>`};
 const addrBox=i=>`<label>I2C address<input type="text" id="addr${i.id}" data-k="addr" value="${i.addr}" maxlength="6" autocomplete="off" spellcheck="false"${i.err?` aria-invalid="true" aria-describedby="err${i.id}"`:''}></label>`;
 const addrErr=i=>i.err?`<p class="err" id="err${i.id}" role="alert">${esc(i.err)} Still using ${i.addr}.</p>`:'';
 const ledType=i=>expOf(i.pin)?'anode':i.common;
@@ -222,15 +245,19 @@ const body={
  screen:i=>`<div class="row"><label>Shows<select id="show${i.id}" data-k="show">${opt('DED',i.show)}${opt('PFL',i.show)}</select></label><label>Screen chip<select id="chip${i.id}" data-k="chip">${['SSD1306','SSD1309','SH1106'].map(c=>opt(c,i.chip)).join('')}</select></label>${addrBox(i)}</div>${addrErr(i)}
   <p class="soft" style="margin-top:8px">128x64 I2C. Most of these screens use 0x3C, some use 0x3D. Always SDA on ${label(B().i2c[0])} and SCL on ${label(B().i2c[1])}.</p>`,
  pcf:i=>`<div class="row">${addrBox(i)}</div>${addrErr(i)}
-  <p class="soft" style="margin-top:8px">Adds 8 pins, P0 to P7, for LEDs. ${i.addr} is a ${chipOf(i)} with jumpers ${jumpers(i)}. SDA on ${label(B().i2c[0])} and SCL on ${label(B().i2c[1])}, shared with any screen.</p>`
+  <p class="soft" style="margin-top:8px">Adds 8 pins, P0 to P7, for LEDs. ${i.addr} is a ${chipOf(i)} with jumpers ${jumpers(i)}. SDA on ${label(B().i2c[0])} and SCL on ${label(B().i2c[1])}, shared with any screen.</p>`,
+ spi:i=>{const s=SPI[board], ff=i.show==='Fuel flow';return `<div class="row"><label>Shows<select id="show${i.id}" data-k="show">${['DED','PFL','Fuel flow'].map(v=>opt(v,i.show,v,spis().some(x=>x!==i&&x.show===v))).join('')}</select></label><label>Screen chip<select id="chip${i.id}" data-k="chip"${ff?'':' disabled'}>${ff?['SSD1306','SH1106'].map(c=>opt(c,i.chip)).join(''):opt('SSD1322','SSD1322')}</select></label>${pinSel(i)}<label>Reset pin<select id="rst${i.id}" data-k="rst">${opt('',i.rst||'','Not connected')}${pinOpts(i,B().free,label,'rst')}</select></label><label>Picture<select id="flip${i.id}" data-k="flip">${opt('',i.flip||'','Normal')}${opt('1',i.flip||'','Upside down')}</select></label></div>
+  <p class="soft" style="margin-top:8px">${ff?'128x64':'256x64'}, 4-wire SPI. SCK on ${label(s.sck)}, MOSI on ${label(s.mosi)} and A0/DC on ${label(s.dc)}, shared by all SPI screens.${board==='uno'?' Same pins as the DEDuino shield.':''}</p>`}
 };
 let drawing=false; // putting focus back after a redraw must not select that part
 function draw(){drawing=true;drawForm();drawBoard();drawing=false;drawFlash()}
 function drawForm(){
  const b=B(), focus=document.activeElement&&document.activeElement.id;
  $('boards').innerHTML=['Arduino','ESP32'].map(g=>`<div class="group" role="group" aria-label="${g} boards">`+['uno','nano','mega','esp32','esp38','s3','c3','s2'].map(k=>[k,BOARDS[k]]).filter(([,v])=>v.group===g).map(([k,v])=>`<label><input type="radio" name="board" id="b-${k}" value="${k}"${k===board?' checked':''}><span>${v.name}<small>${v.sub}</small></span></label>`).join('')+'</div>').join('');
- const blocked=k=>short(b,[...items,{kind:k}])>0||(k==='screen'&&screen())||(bus({kind:k})&&!freeAddr(k));
+ const blocked=k=>short(b,[...items,{kind:k}])>0||(k==='screen'&&screen())||(k==='spi'&&spis().length>2)||(bus({kind:k})&&!freeAddr(k));
  $('add').innerHTML=Object.entries(KINDS).map(([k,t])=>`<button id="add-${k}" data-add="${k}"${blocked(k)?' disabled':''}>+ ${t}</button>`).join('');
+ $('dednote').textContent=undo?'DEDuino parts are in the list below.':'Replaces your parts with a DEDuino DED, fuel flow screen and indexer lights.';
+ $('undo').hidden=!undo;
  $('items').innerHTML=items.map(i=>`<li data-id="${i.id}"><div class="head"><span class="dot" style="background:var(--${i.kind})"></span><b>${KINDS[i.kind]}</b><button class="x" id="del${i.id}" data-do="del" aria-label="Remove ${esc(title(i))}">Remove</button></div>${body[i.kind](i)}</li>`).join('')||'<li>No hardware yet. Add a part above.</li>';
  const f=focus&&$(focus);if(f&&f!==document.activeElement)f.focus({preventScroll:true});
 }
@@ -251,7 +278,7 @@ function drawBoard(){
   if(side==='b')s+=`<text transform="translate(${px+4} ${py-14}) rotate(-90)" font-size="${nf}" fill="#fff">${p}</text>`;
   if(b.vertical&&!inner){const off=both!==p?37:13;s+=`<text x="${side==='l'?px+off:px-off}" y="${py+4}" text-anchor="${side==='l'?'start':'end'}" font-size="${nf}" fill="#fff">${both!==p&&side==='r'?both.split(' / ').reverse().join(' / '):both}</text>`}
   if(side==='r'&&mega&&px<760)s+=`<text x="${px-13}" y="${py+4}" text-anchor="end" font-size="${nf}" fill="#fff">${p}</text>`;
-  if(o){const t=bus(o)?(p===b.i2c[0]?'SDA ':'SCL ')+busName:title(o), f=`font-size="${fs}" font-weight="${sel?700:400}" fill="#fff"`;
+  if(o){const t=bus(o)?(p===b.i2c[0]?'SDA ':'SCL ')+busName:o.kind==='spi'?role(o,p):title(o), f=`font-size="${fs}" font-weight="${sel?700:400}" fill="#fff"`;
    if(side==='t')s+=`<text transform="translate(${px+4} ${py-28}) rotate(-50)" ${f}>${esc(t)}</text>`;
    if(side==='b')s+=`<text transform="translate(${px-2} ${py+34}) rotate(50)" ${f}>${esc(t)}</text>`;
    if(side==='l'||side==='r'){const k=side+py, dual=mega||(b.vertical&&both!==p);const e=rows[k]=rows[k]||{x:mega?800:side==='l'?x-12:x+w+12,y:py,a:side==='l'?'end':'start',f,t:[]};if(sel)e.f=f;e.t.push(dual?`${p} ${t}`:t)}}
@@ -268,7 +295,7 @@ function drawBoard(){
  const led={cathode:'Pin to a 220-470 Ω resistor, then the LED\'s + leg. Common − leg to GND. Pin HIGH = lit',
   anode:`Pin to a 220-470 Ω resistor, then the LED's − leg. Common + leg to ${b.group==='ESP32'?'3V3, not 5V':'5V'}. Pin LOW = lit`};
  const wire={strip:'Pin to a 330 Ω resistor, then DIN. Separate 5 V supply, shared GND',servo:'Pin to the signal wire. Separate 5 V supply, shared GND',screen:'SDA and SCL, plus power and GND'};
- const volts=b.group==='ESP32'?'3V3':'5V', wiring=i=>i.kind==='screen'?`${wire.screen}. Address ${i.addr}`:i.kind==='pcf'?`SDA and SCL, VCC to ${volts}, GND. Jumpers: ${jumpers(i)}`:i.kind!=='led'?wire[i.kind]:expOf(i.pin)?`${port(i.pin)} to a 470 Ω resistor, then the LED's − leg. Common + leg to ${volts}. LOW = lit`:led[i.common];
+ const volts=b.group==='ESP32'?'3V3':'5V', wiring=i=>i.kind==='screen'?`${wire.screen}. Address ${i.addr}`:i.kind==='pcf'?`SDA and SCL, VCC to ${volts}, GND. Jumpers: ${jumpers(i)}`:i.kind==='spi'?`CS ${i.pin}, SCK ${SPI[board].sck}, MOSI ${SPI[board].mosi}, A0/DC ${SPI[board].dc}, plus power and GND. ${i.rst?`Reset ${i.rst}`:'If it has a reset pin, wire that to its supply, as the DEDuino adapter does'}`:i.kind!=='led'?wire[i.kind]:expOf(i.pin)?`${port(i.pin)} to a 470 Ω resistor, then the LED's − leg. Common + leg to ${volts}. LOW = lit`:led[i.common];
  $('wires').innerHTML=items.length?`<table class="wires"><tr><th>Pin</th><th>Part</th><th>Wiring</th></tr>${items.map(i=>`<tr><td>${bus(i)?b.i2c.map(label).join(', '):label(i.pin)}</td><td>${esc(title(i))}</td><td>${wiring(i)}</td></tr>`).join('')}</table>`:'';
 }
 // ---- Flashing. flash.js does the work; it needs the page to come from a web server. ----
@@ -287,7 +314,7 @@ $('flash').addEventListener('click',async()=>{
  busy=true;document.querySelector('.form').inert=true;$('flog').textContent='';$('fbar').value=0;tell('Connecting to the board…');drawFlash();
  try{
   const {bin,info}=await F.getFirmware(fw);
-  set=F.combine(fw,bin,info,F.encode(b,items,Object.values(LAMPS).flat(),Object.keys(GAUGES),info.configSize));
+  set=F.combine(fw,bin,info,F.encode(b,items,Object.values(LAMPS).flat(),Object.keys(GAUGES),info.configSize,SPI[b]));
   let last='';
   const result=await F.flash({port,fw,files:set,log:t=>{$('flog').textContent+=t+'\n'},progress:(step,done)=>{$('fbar').value=done;
    const t=step==='Starting'?'Starting the new program…':`${step}… ${Math.round(done*100)}%`;if(t!==last)tell(last=t)}});
@@ -302,22 +329,30 @@ if(location.protocol!=='file:')import('./flash.js').then(m=>{flasher=m;drawFlash
 const act=e=>{const li=e.target.closest('li[data-id]');return li&&items.find(i=>i.id===+li.dataset.id)};
 $('boards').addEventListener('change',e=>{const b=BOARDS[e.target.value], over=short(b,items);
  if(over)msg=`Your parts don't fit on the ${b.name} (${b.sub}). Remove ${over} to switch.`;
- else{board=e.target.value;msg=settle()}
+ else{const old=board;board=e.target.value;undo=null;
+  // screens on the old board's standard pins go to this board's
+  for(const i of spis())if(i.pin===SPI[old].cs[i.show])i.pin=SPI[board].cs[i.show];
+  msg=settle()}
  draw()});
 $('add').addEventListener('click',e=>{const k=e.target.dataset.add;if(!k)return;
  const pin=k==='led'&&freeExp()||null; // new LEDs go on an expander if there is one
- const n={led:{common:items.filter(i=>i.kind==='led').pop()?.common||'cathode',lamp:Object.values(LAMPS).flat().find(l=>!items.some(i=>i.lamp===l))||'Master Caution'},servo:{value:'Fuel flow',lo:0,hi:80000,a0:10,a1:170},strip:{leds:['Nose Gear Down','Left Gear Down','Right Gear Down'],open:true},screen:{show:'DED',chip:'SSD1306',addr:freeAddr('screen')},pcf:{addr:freeAddr('pcf')}}[k];
- const it={id:next++,kind:k,pin,...n};items.push(it);active=it.id;msg=settle();draw();
+ const n={led:{common:items.filter(i=>i.kind==='led').pop()?.common||'cathode',lamp:Object.values(LAMPS).flat().find(l=>!items.some(i=>i.lamp===l))||'Master Caution'},servo:{value:'Fuel flow',lo:0,hi:80000,a0:10,a1:170},strip:{leds:['Nose Gear Down','Left Gear Down','Right Gear Down'],open:true},screen:{show:'DED',chip:'SSD1306',addr:freeAddr('screen')},pcf:{addr:freeAddr('pcf')},spi:{show:['DED','Fuel flow','PFL'].find(v=>!spis().some(x=>x.show===v)),chip:'SSD1306'}}[k];
+ undo=null;const it={id:next++,kind:k,pin,...n};items.push(it);active=it.id;msg=settle();draw();
  const first=document.querySelector(`li[data-id="${it.id}"] select`);if(first)first.focus()});
+$('deduino').addEventListener('click',()=>{const old=items, e={id:next++,kind:'pcf',addr:'0x20',pin:null};
+ items=[{id:next++,kind:'spi',show:'DED',chip:'SSD1306',pin:null},{id:next++,kind:'spi',show:'Fuel flow',chip:'SSD1306',pin:null},e,...Object.entries(INDEXER).map(([n,lamp])=>({id:next++,kind:'led',common:'anode',lamp,pin:`x${e.id}.${n}`}))];
+ undo=old;active=items[0].id;settle();msg=board==='uno'?'Set up for DEDuino, with the same pins as its shield.':'Set up for DEDuino. Wire the screens as listed below.';draw()});
+$('undo').addEventListener('click',()=>{items=undo;undo=null;active=items[0]?.id;msg='Your parts are back. '+settle();draw();$('deduino').focus()});
 $('items').addEventListener('toggle',e=>{const i=act(e);if(i)i.open=e.target.open},true);
 $('items').addEventListener('click',e=>{const i=act(e), d=e.target.dataset.do;if(!i||!d)return;
+ undo=null;
  if(d==='del'){const left=items.filter(x=>x!==i), over=short(B(),left);
   if(over){msg=`The board has no room for the LEDs on ${title(i)}. Remove ${over} of them first.`;draw();return}
   const gone=title(i);items=items.filter(x=>x!==i);msg=`${gone} removed. ${settle()}`}
  if(d==='f16'){i.leds=[...F16];msg='LED strip filled as the caution panel. Positions with no signal are marked Not used.'}
  draw()});
 $('items').addEventListener('focusin',e=>{const i=act(e);if(!drawing&&i&&i.id!==active&&!e.target.dataset.do){active=i.id;msg='';drawBoard()}});
-$('items').addEventListener('change',e=>{const i=act(e), t=e.target, k=t.dataset.k;if(!i)return;msg='';i.err='';
+$('items').addEventListener('change',e=>{const i=act(e), t=e.target, k=t.dataset.k;if(!i)return;msg='';i.err='';undo=null;
  if(t.dataset.led!==undefined)i.leds[+t.dataset.led]=t.value;
  else if(k==='count'){const n=Math.min(64,Math.max(1,Math.round(+t.value)||1));while(i.leds.length<n)i.leds.push('');i.leds.length=n}
  else if(k==='addr'){const a=readAddr(i,t.value);if(a.addr)i.addr=a.addr;else i.err=a.err}
