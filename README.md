@@ -16,7 +16,9 @@ The PC Companion App's Latest Release can be found here. [Latest Release](https:
 ## Flash without coding (test version)
 Don't want to write a sketch? Use the [web flasher](https://bacon8tor.github.io/FalconBMSArduinoConnector-Arduino/): choose your board, add your hardware and pins, then click **Flash board**. It works in Chrome or Edge on a computer, with no PlatformIO or VS Code needed.
 
-So far only the Arduino Uno has been tested on a real board. Nano and Mega have only been tested in simulation, and ESP32 flashing hasn't been tested yet.
+Have [DEDuino](https://github.com/uriba107/deduino) hardware? Click **Set up for DEDuino** to fill in its DED, fuel flow screen and indexer lights. On an Uno, the pins match the DEDuino shield. It runs with the FBAC PC app, not the DEDuino one.
+
+So far only the Arduino Uno has been tested on a real board. Nano and Mega have only been tested in simulation, and ESP32 flashing hasn't been tested yet. The DEDuino screens have only been tested in simulation.
 
 To write your own code, follow the steps below.
 
@@ -318,6 +320,6 @@ The command IDs are defined in `FBAC_Commands.h` (Arduino) and in the `FbacComma
 
 Created by [Bacon8tor](https://github.com/Bacon8tor)
 
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://buymeacoffee.com/bacon8tor)
+[![Buy Me A Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/bacon8tor)
 
 Contributions welcome! Feel free to fork and submit PRs or issues.
