@@ -13,6 +13,13 @@ The PC Companion App's Latest Release can be found here. [Latest Release](https:
 * Retrieve DED lines (Data Entry Display)
 * Connection status detection
 
+## Flash without coding (test version)
+Don't want to write a sketch? Use the [web flasher](https://bacon8tor.github.io/FalconBMSArduinoConnector-Arduino/): choose your board, add your hardware and pins, then click **Flash board**. It works in Chrome or Edge on a computer, with no PlatformIO or VS Code needed.
+
+So far only the Arduino Uno has been tested on a real board. Nano and Mega have only been tested in simulation, and ESP32 flashing hasn't been tested yet.
+
+To write your own code, follow the steps below.
+
 ## Installation
 
 
