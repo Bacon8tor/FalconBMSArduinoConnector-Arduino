@@ -1,0 +1,30 @@
+# Puts web-flasher/ on GitHub Pages. The firmware in web-flasher/bin is built
+# beforehand and committed; nothing is compiled here.
+name: Web flasher
+on:
+  push:
+    branches: [main]
+    paths: [web-flasher/**, .github/workflows/web-flasher.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Collect the page's files
+        run: mkdir site && cp -r web-flasher/index.html web-flasher/flash.js web-flasher/bin web-flasher/vendor site/
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
