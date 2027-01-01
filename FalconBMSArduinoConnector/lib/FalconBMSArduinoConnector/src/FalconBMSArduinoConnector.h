@@ -36,6 +36,11 @@ public:
   // Raise it if you run the link at a low baud rate.
   void setRequestTimeout(unsigned long ms) { requestTimeoutMs = ms; }
 
+  // Used by FBAC_I2C.h: sends any request to the PC and returns the raw reply,
+  // [type][len][data][checksum], or nullptr if none came. The values in
+  // this object are updated too. Valid until the next request.
+  const uint8_t *relayRequest(uint8_t cmd, uint8_t &length);
+
   void update(); // Call in loop()
   void checkAllLights();
   void getLightBits(int lb);

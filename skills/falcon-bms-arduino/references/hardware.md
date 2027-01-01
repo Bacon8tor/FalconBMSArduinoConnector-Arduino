@@ -101,6 +101,16 @@ Call `lc.shutdown(0, false)` and `lc.setIntensity(0, 8)` in `setup()`. Digit ord
 - **X27.168 steppers:** a non-blocking library such as SwitecX25; call its `update()` every loop and home it at start-up. Requests block for a few ms, so keep the poll rate low for smooth motion.
 - `map()` works on integers. Scale small floats such as `speedBrake` first, or do the maths in float.
 
+## Several Arduinos on one USB cable
+
+Needs a library version that has `FBAC_I2C.h`. Only the master is on USB; it relays each slave's requests to the PC. Examples: `I2C_Master`, `I2C_Slave_CautionPanel`, `I2C_Slave_Monitor` (wiring check).
+
+- **Master:** `FBAC_I2C_Master slaves(bms);`, in `setup()` `slaves.begin(); slaves.addSlave(0x10);` (up to 8), and `slaves.update();` after `bms.update()` on every pass. Keep its loop under about 100 ms, because slave requests time out after 250 ms.
+- **Slave:** a normal sketch with `FBAC_I2C_Slave i2cLink(0x10);`, `i2cLink.begin();` and `bms.begin(i2cLink);` in place of `Serial`. Don't name it `link`; that clashes on ESP32. The slave's `Serial` is free for debug prints, unlike on the master. `i2cLink.isMasterOnline()` tells a wiring fault from a missing PC.
+- Connect SDA, SCL and GND on all boards, with one pair of 4.7k pull-ups to 5 V. Use a level shifter between 3.3 V and 5 V boards.
+- No I2C screen or expander on a slave's hardware I2C pins; use SPI there. On the master they can share the bus if the addresses differ.
+- Tested in simulation with Unos only. An ESP32 as a slave is untested, so prefer it as the master.
+
 ## Troubleshooting
 
 | Symptom | Check |

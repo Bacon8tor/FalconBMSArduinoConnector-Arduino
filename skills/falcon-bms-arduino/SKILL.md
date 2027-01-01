@@ -22,7 +22,7 @@ Data flows **from the sim to the Arduino only**. The library cannot press button
    | Servo needle gauge | `assets/servo_gauge/servo_gauge.ino` |
 
 3. **Look up every name** in `references/api.md` before using it. Capitalisation is irregular (`getRPM`, `getfwd`, `gettotalFuel`, `getblinkBits`), and some fields don't match their getter: `getbearingToBeacon()` fills `bearingToBearing`. If the library is installed locally, its `FalconBMSArduinoConnector.h` is the final authority.
-4. **Read `references/hardware.md`** for displays, 7-segment, ESP32-C3/S3, Pro Micro, PlatformIO setup or connection trouble.
+4. **Read `references/hardware.md`** for displays, 7-segment, ESP32-C3/S3, Pro Micro, several Arduinos on one USB cable (I2C master/slave), PlatformIO setup or connection trouble.
 5. **Compile it** if `pio` or `arduino-cli` is available. Otherwise say it hasn't been compiled.
 6. **Deliver** the sketch, a pin/wiring table, the extra libraries to install, and how to connect (below).
 

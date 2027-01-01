@@ -110,7 +110,74 @@ There are about 90 lights and many more values. See the [full list](https://gith
 | `Bacon's_UHF_Panel` | UHF on a MAX7219 7-segment display | LedControl |
 | `IFFModeDigits` | Reading the IFF digits | |
 | `Full_ICP_WITH_DED` | ICP buttons as a joystick, plus the DED | U8g2, Joystick, PCF8575 |
+| `I2C_Master` | The board on USB, passing data to other Arduinos | |
+| `I2C_Slave_CautionPanel` | Caution lights on a board without USB | |
+| `I2C_Slave_Monitor` | Checks the wiring between master and slave | |
 | `FBAC_All` | DED, fuel flow and a 32-LED caution panel | U8g2, FastLED |
+
+## Several Arduinos on one USB cable
+
+Plug one Arduino into the PC and connect the others to it with three wires. The one on USB is the **master**. It passes BMS data on to the **slaves** over I2C.
+
+```
+PC --USB-- master --I2C-- slave, slave, slave ...   (up to 8)
+```
+
+**Master:** start from the `I2C_Master` example. It can drive its own lights and displays too.
+
+```cpp
+#include <FalconBMSArduinoConnector.h>
+#include <FBAC_I2C.h>
+
+FalconBMSArduinoConnector bms;
+FBAC_I2C_Master slaves(bms);
+
+void setup() {
+  Serial.begin(115200);
+  bms.begin(Serial);
+  slaves.begin();
+  slaves.addSlave(0x10);   // one line per slave
+  slaves.addSlave(0x11);
+}
+
+void loop() {
+  bms.update();
+  slaves.update();
+}
+```
+
+**Slave:** use a normal sketch and change where the data comes from. All the `get...()` and `is...()` calls stay the same.
+
+```cpp
+#include <FalconBMSArduinoConnector.h>
+#include <FBAC_I2C.h>
+
+FalconBMSArduinoConnector bms;
+FBAC_I2C_Slave i2cLink(0x10);   // a different address for each slave
+
+void setup() {
+  i2cLink.begin();        // instead of Serial.begin()
+  bms.begin(i2cLink);     // instead of bms.begin(Serial)
+}
+```
+
+**Wiring:** connect SDA to SDA, SCL to SCL and GND to GND on every board, and power the slaves.
+
+| Board | SDA | SCL |
+|---|---|---|
+| Uno, Nano | A4 | A5 |
+| Mega | 20 | 21 |
+| Pro Micro, Leonardo | 2 | 3 |
+
+- Add one 4.7k resistor from SDA to 5V and one from SCL to 5V, once for the whole bus.
+- Keep the wires short. I2C is meant for boards in the same panel or the one next to it.
+- Don't wire a 3.3V board such as an ESP32 straight to a 5V board. Use a level shifter.
+- Don't connect an I2C screen to a slave's SDA and SCL pins, because the master uses them. Use an SPI screen there, or put the I2C screen on the master.
+- Avoid long `delay()` calls on the master. The slaves wait while it is busy.
+
+**Nothing on a slave?** Load `I2C_Slave_Monitor` on it, plug that board into USB as well and open the Serial Monitor. It tells you whether the master, the PC app or the data is missing.
+
+This has been tested in simulation with three Unos, but not yet on real boards. It also compiles for Mega, Pro Micro and ESP32. Using an ESP32 as a slave is the least certain, so prefer it as the master.
 
 ## Boards
 

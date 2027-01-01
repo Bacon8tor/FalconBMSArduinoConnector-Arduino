@@ -200,6 +200,14 @@ FalconBMSArduinoConnector::RequestResult FalconBMSArduinoConnector::request(uint
   return result;
 }
 
+const uint8_t *FalconBMSArduinoConnector::relayRequest(uint8_t cmd, uint8_t &length)
+{
+  if (request(cmd) == REQ_FAIL)
+    return nullptr;
+  length = buffer[1] + 3;
+  return buffer;
+}
+
 FalconBMSArduinoConnector::RequestResult FalconBMSArduinoConnector::waitForPacket(uint8_t expectedType)
 {
   const uint8_t maxData = sizeof(buffer) - 3;
