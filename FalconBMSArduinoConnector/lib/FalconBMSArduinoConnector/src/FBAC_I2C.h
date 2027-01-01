@@ -13,6 +13,11 @@
 //   poll  : master reads  [0xF8][seq][cmd or 0][check]
 //   reply : master writes [seq][offset][up to 28 bytes][check], repeated until
 //           the whole PC packet [type][len][data][sum] has been sent
+// A slave's buttons and axes (FBAC_VJoy.h) travel the other way. When a poll shows
+// CMD_INPUTS, the master fetches the frame in pieces before it answers:
+//   select: master writes [seq][0xFE][offset][check]
+//   piece : master reads  [seq][offset][28 bytes, padded with 0][check]
+//
 // seq changes with every request, so a late reply can't answer the wrong one.
 // A damaged transfer is dropped, and the next poll starts that reply again.
 
@@ -22,6 +27,7 @@
 
 #define FBAC_I2C_MAGIC 0xF8
 #define FBAC_I2C_CHUNK 28 // + 3 = 31, fits the 32 byte Wire buffer of an Uno
+#define FBAC_I2C_SELECT 0xFE // in place of an offset, which never gets this high
 #ifndef FBAC_I2C_MAX_SLAVES
 #define FBAC_I2C_MAX_SLAVES 8
 #endif
@@ -134,9 +140,63 @@ private:
       return;
     }
     uint8_t length;
-    const uint8_t *packet = _bms.relayRequest(cmd, length);
+    const uint8_t *packet;
+    if (cmd == CMD_INPUTS)
+    {
+      uint8_t frame[FBAC_INPUTS_MAX_PAYLOAD + 3]; // [cmd][len][payload][sum]
+      if (!fetchInputs(s.address, poll[1], frame))
+        return; // the slave keeps asking
+      frame[2] = s.address; // so the PC can tell the boards apart
+      packet = _bms.relayInputs(&frame[2], frame[1], length);
+    }
+    else
+    {
+      packet = _bms.relayRequest(cmd, length);
+    }
     if (packet)
       send(s.address, poll[1], packet, length);
+  }
+
+  bool fetchInputs(uint8_t address, uint8_t seq, uint8_t *frame)
+  {
+    uint8_t length = 2; // the real length is in the first piece
+    for (uint8_t offset = 0; offset < length; offset += FBAC_I2C_CHUNK)
+    {
+      _wire->beginTransmission(address);
+      _wire->write(seq);
+      _wire->write((uint8_t)FBAC_I2C_SELECT);
+      _wire->write(offset);
+      _wire->write((uint8_t)(0xFF - (uint8_t)(seq + FBAC_I2C_SELECT + offset)));
+      if (_wire->endTransmission() != 0)
+        return false;
+
+      const uint8_t size = FBAC_I2C_CHUNK + 3;
+      uint8_t piece[size];
+      uint8_t sum = 0;
+      uint8_t got = _wire->requestFrom(address, size);
+      for (uint8_t i = 0; _wire->available(); i++)
+      {
+        uint8_t b = _wire->read();
+        if (i >= size)
+          continue;
+        piece[i] = b;
+        sum += b;
+      }
+      if (got != size || sum != 0xFF || piece[0] != seq || piece[1] != offset)
+        return false;
+      if (offset == 0)
+      {
+        if (piece[2] != CMD_INPUTS || piece[3] < 3 || piece[3] > FBAC_INPUTS_MAX_PAYLOAD)
+          return false;
+        length = piece[3] + 3;
+      }
+      for (uint8_t i = 0; i < FBAC_I2C_CHUNK && offset + i < length; i++)
+        frame[offset + i] = piece[2 + i];
+    }
+    uint8_t sum = 0;
+    for (uint8_t i = 0; i < length - 1; i++)
+      sum += frame[i];
+    return sum == frame[length - 1];
   }
 
   void send(uint8_t address, uint8_t seq, const uint8_t *packet, uint8_t length)
@@ -165,7 +225,7 @@ class FBAC_I2C_Slave : public Stream
 {
 public:
   explicit FBAC_I2C_Slave(uint8_t address)
-      : _wire(nullptr), _address(address), _cmd(CMD_UNKNOWN), _seq(0), _length(0), _ready(false), _polled(false), _pos(0), _seen(false), _lastSeen(0) {}
+      : _wire(nullptr), _address(address), _cmd(CMD_UNKNOWN), _seq(0), _length(0), _ready(false), _polled(false), _outLength(0), _selected(false), _selectedOffset(0), _pos(0), _seen(false), _lastSeen(0) {}
 
   void begin(TwoWire &wire = Wire)
   {
@@ -199,13 +259,23 @@ public:
   {
     if (cmd == FBAC_HANDSHAKE_ACK)
       return 1; // only means something on the USB link
-    _cmd = CMD_UNKNOWN; // from here the interrupt leaves the packet alone
-    _ready = false;
-    _length = 0;
-    _pos = 0;
-    _seq = _seq + 1;
+    startRequest();
     _cmd = cmd;
     return 1;
+  }
+  // A request that carries data: [CMD_INPUTS][len][payload][sum]
+  size_t write(const uint8_t *frame, size_t size) override
+  {
+    if (size == 1)
+      return write(frame[0]);
+    if (size < 3 || size > sizeof(_out) || frame[0] != CMD_INPUTS)
+      return 0;
+    startRequest();
+    for (uint8_t i = 0; i < size; i++)
+      _out[i] = frame[i];
+    _outLength = size;
+    _cmd = CMD_INPUTS;
+    return size;
   }
 
 private:
@@ -216,10 +286,24 @@ private:
   volatile uint8_t _length;
   volatile bool _ready;
   volatile bool _polled;
+  volatile uint8_t _out[FBAC_INPUTS_MAX_PAYLOAD + 3]; // the request, if it carries data
+  volatile uint8_t _outLength;
+  volatile bool _selected; // the master's next read is for a piece of _out
+  volatile uint8_t _selectedOffset;
   uint8_t _pos;
   bool _seen;
   unsigned long _lastSeen;
   uint8_t _packet[132]; // [0xAA] added here, then [type][len][up to 128][sum]
+
+  void startRequest()
+  {
+    _cmd = CMD_UNKNOWN; // from here the interrupt leaves the packets alone
+    _selected = false;
+    _ready = false;
+    _length = 0;
+    _pos = 0;
+    _seq = _seq + 1;
+  }
 
   static FBAC_I2C_Slave *&instance()
   {
@@ -238,10 +322,32 @@ private:
   // These two run in an interrupt
   void answerPoll()
   {
+    _polled = true;
+    if (_selected)
+    {
+      _selected = false;
+      sendPiece(_selectedOffset);
+      return;
+    }
     uint8_t poll[4] = {FBAC_I2C_MAGIC, _seq, _cmd, 0};
     poll[3] = 0xFF - (uint8_t)(poll[0] + poll[1] + poll[2]);
     _wire->write(poll, sizeof(poll));
-    _polled = true;
+  }
+
+  void sendPiece(uint8_t offset)
+  {
+    uint8_t piece[FBAC_I2C_CHUNK + 3];
+    piece[0] = _seq;
+    piece[1] = offset;
+    uint8_t sum = piece[0] + piece[1];
+    for (uint8_t i = 0; i < FBAC_I2C_CHUNK; i++)
+    {
+      uint8_t b = offset + i < _outLength ? _out[offset + i] : 0;
+      piece[2 + i] = b;
+      sum += b;
+    }
+    piece[FBAC_I2C_CHUNK + 2] = 0xFF - sum;
+    _wire->write(piece, sizeof(piece));
   }
 
   void takeChunk(int count)
@@ -251,6 +357,17 @@ private:
     uint8_t seq = _wire->read();
     uint8_t offset = _wire->read();
     uint8_t n = count - 3;
+    if (offset == FBAC_I2C_SELECT)
+    {
+      uint8_t wanted = _wire->read();
+      uint8_t check = _wire->read();
+      if (n == 1 && seq == _seq && _cmd == CMD_INPUTS && (uint8_t)(seq + offset + wanted + check) == 0xFF)
+      {
+        _selectedOffset = wanted;
+        _selected = true;
+      }
+      return;
+    }
     if (seq != _seq || (offset != 0 && offset != _length) || offset + n >= (int)sizeof(_packet))
       return;
     uint8_t sum = seq + offset;

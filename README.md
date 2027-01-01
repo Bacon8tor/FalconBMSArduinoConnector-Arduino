@@ -13,6 +13,7 @@ The PC Companion App's Latest Release can be found here. [Latest Release](https:
 * Retrieve DED lines (Data Entry Display)
 * Connection status detection
 * Several Arduinos on one USB cable (I2C master and slaves)
+* Buttons, switches and pots on any board, through [vJoy](#buttons-and-switches)
 
 ## Flash without coding (test version)
 Don't want to write a sketch? Use the [web flasher](https://bacon8tor.github.io/FalconBMSArduinoConnector-Arduino/): choose your board, add your hardware and pins, then click **Flash board**. It works in Chrome or Edge on a computer, with no PlatformIO or VS Code needed.
@@ -137,6 +138,56 @@ for(int i =0; i < 4;i++){
     }
 ```
 
+## Buttons and switches
+
+An Uno, Nano, Mega or ESP32 can't be a USB joystick itself. Instead it sends its inputs to the FBAC app, which passes them to **vJoy**, a virtual joystick that Falcon BMS sees like a real one.
+
+```cpp
+#include <FalconBMSArduinoConnector.h>
+#include <FBAC_VJoy.h>
+
+FalconBMSArduinoConnector bms;
+FBAC_VJoy vjoy(bms);
+
+void setup() {
+  Serial.begin(115200);
+  bms.begin(Serial);
+  pinMode(5, INPUT_PULLUP);                    // button between pin 5 and GND
+}
+
+void loop() {
+  bms.update();
+  vjoy.setButton(1, digitalRead(5) == LOW);    // vJoy button 1
+  vjoy.setAxis(FBAC_AXIS_X, analogRead(A0));   // a pot on the X axis
+  vjoy.update();                               // sends what has changed
+}
+```
+
+| Call | What it does |
+|---|---|
+| `setButton(1 to 128, pressed)` | The state of a button or switch. Call it every loop. |
+| `pressButton(1 to 128)` | One short press, for each click of a rotary encoder. Fast clicks are counted and played one by one. |
+| `setAxis(axis, value)` | `FBAC_AXIS_X`, `Y`, `Z`, `RX`, `RY`, `RZ`, `SLIDER1` or `SLIDER2`. For anything but `analogRead()`, add the highest value: `setAxis(axis, value, 255)`. |
+| `update()` | Sends the changes. Call it after `bms.update()`. |
+| `isReady()` | True while the PC passes this board's inputs to vJoy. |
+
+Full example: [`VJoy_Inputs`](FalconBMSArduinoConnector/lib/FalconBMSArduinoConnector/examples/VJoy_Inputs/VJoy_Inputs.ino), with a button, a switch, a rotary encoder and a pot.
+
+**On the PC, once:**
+
+1. Install vJoy and restart. On Windows 11 use a signed version: [2.2.2.0](https://github.com/BrunnerInnovation/vJoy/releases) or [2.1.9.1](https://github.com/jshafer817/vJoy/releases).
+2. Open **Configure vJoy** and give device 1 enough buttons. It starts with only 8.
+3. In the FBAC app, pick that **vJoy device** on the board's tab. You need an FBAC version that shows this list. The tab shows which buttons are pressed.
+4. Bind the buttons in BMS.
+
+Good to know:
+
+- Two boards can use the same vJoy device. Give them different button numbers, and use each axis on one board only.
+- If a board is unplugged or stops, its buttons are released within about 3 seconds. Axes stay where they were.
+- A Pro Micro, Leonardo or ESP32-S2/S3 can also be a USB joystick without vJoy. See `Full_ICP_WITH_DED`.
+
+This has been tested with simulated Unos, and separately with the real vJoy driver, but not yet with a real board.
+
 ## Several Arduinos on one USB cable
 Plug one Arduino into the PC and connect the others to it with three wires. The one on USB is the **master**. It passes BMS data on to the **slaves** over I2C.
 
@@ -181,6 +232,8 @@ void setup() {
   bms.begin(i2cLink);     // instead of bms.begin(Serial)
 }
 ```
+
+**Switches on a slave** work as described under [Buttons and switches](#buttons-and-switches); see `I2C_Slave_Switches`. All boards on the bus share the vJoy device picked on the master's tab, so give each its own button numbers. The master and the slaves all need library 0.8.0 or newer for this.
 
 **Wiring:** connect SDA to SDA, SCL to SCL and GND to GND on every board, and power the slaves.
 
@@ -310,6 +363,17 @@ float hydPressB;
 bool isIn3D();
 ```
 
+### Inputs (`FBAC_VJoy.h`)
+
+```cpp
+void setButton(uint8_t button, bool pressed);
+void pressButton(uint8_t button);
+void setAxis(FbacAxis axis, long value, long max = FBAC_ANALOG_MAX);
+void update();
+bool isReady();
+FbacInputStatus status();
+```
+
 ## How It Works
 
 This library listens for incoming serial data in the Falcon BMS shared memory format. A corresponding PC app should send LightBits/DED/FlightData packets over serial. The Arduino then parses and stores relevant data in memory-accessible variables and methods.
@@ -325,6 +389,7 @@ This library listens for incoming serial data in the Falcon BMS shared memory fo
 
 * **Handshake:** the PC sends `0xA5` every 250 ms (for up to 4 s) until the Arduino replies `0x5A`. The retries cover boards that reset when the port opens (Uno/Nano).
 * **Request:** the Arduino sends a single command byte (table below).
+* **Request with data:** only `0x45`. It is sent as `[0x45][len][payload...][checksum]`, with the checksum calculated as in a response. See [Inputs](#inputs-0x45).
 * **Response:** the PC sends `[0xAA][type][len][data...][checksum]`. `type` equals the command, multi-byte values are little-endian, and `checksum = (type + len + sum(data)) & 0xFF`.
 * **Unknown command:** the PC replies with type `0x00`.
 * **No BMS data:** the PC still replies, with the correct type and length and all bytes zero.
@@ -379,6 +444,21 @@ This library listens for incoming serial data in the Falcon BMS shared memory fo
 | 0x42 | Sim Status (bit 0 = in 3D)        | `simStatus`, `isIn3D()`          | `uint32_t`            |
 | 0x43 | Protocol Version *(v2)*           | `protocolVersion`                | `[version, flags]`    |
 | 0x44 | All Lights *(v2)*                 | used by `checkAllLights()`       | 4 × `uint32_t` (LightBits, LightBits2, LightBits3, BlinkBits) + 5 × `uint32_t` ECM |
+| 0x45 | Inputs for vJoy                   | `FBAC_VJoy`                      | status `uint8_t`      |
+
+### Inputs (0x45)
+
+The Arduino may only send this if bit 0 of the flags in the `0x43` reply is set. Older PC apps send 0 there and would take the payload for commands.
+
+Payload: `[source][buttonBytes][axisMask][buttons...][axes...]`, 35 bytes at most.
+
+* `source`: 0 for the board on USB, or the I2C address of a slave behind it.
+* `buttons`: `buttonBytes` (0-16) bytes, button 1 is bit 0 of the first.
+* `axes`: a `uint16_t` from 0 to 32767 for every bit set in `axisMask` (bit 0 = X, then Y, Z, RX, RY, RZ, slider 1, slider 2).
+
+It always carries the complete state. The library sends it on every change and every 500 ms. The PC releases a source's buttons after 3 s without one.
+
+Status in the reply: 0 no vJoy device selected, 1 OK, 2 vJoy not installed or disabled, 3 device missing or in use, 0xFF frame damaged, send it again.
 
 The command IDs are defined in `FBAC_Commands.h` (Arduino) and in the `FbacCommand` enum in `ArduinoConnector.cs` (PC). Keep both in sync.
 

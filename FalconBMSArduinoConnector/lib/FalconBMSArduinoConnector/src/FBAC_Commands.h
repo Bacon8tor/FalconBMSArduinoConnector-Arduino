@@ -9,6 +9,15 @@
 // Request : Arduino -> PC   [cmd:u8]
 // Response: PC -> Arduino   [0xAA][type:u8][len:u8][data:len][sum8(type+len+data)]
 // The response type always equals the request cmd.
+//
+// CMD_INPUTS is the one request that carries data (see FBAC_VJoy.h):
+//   [0x45][len][payload:len][sum8(0x45+len+payload)]
+//   payload = [source][buttonBytes 0-16][axisMask][buttons...][u16 per axis in axisMask]
+//   source is 0 for the board on USB, or the address of an I2C slave.
+//   Button 1 is bit 0 of the first button byte. Axes run from 0 to 32767.
+// It always carries the complete state, so a lost or repeated frame does no harm.
+// Only send it when the CMD_PROTOCOL_VERSION flags include FBAC_FEATURE_INPUTS:
+// an older PC app would take the payload bytes for commands.
 
 #define FBAC_PROTOCOL_VERSION 2
 
@@ -63,9 +72,26 @@ enum FbacCommand : uint8_t
   // ---- protocol v2 ----
   CMD_PROTOCOL_VERSION = 0x43,   // [version:u8][flags:u8]
   CMD_ALL_LIGHTS = 0x44,         // lightBits, lightBits2, lightBits3, blinkBits (4 x u32) + ecm N x u32
+  CMD_INPUTS = 0x45,             // [status:u8] (FbacInputStatus)
   // ---- misc ----
   CMD_PING = 0x0F,               // replies [0xAB]
   CMD_UNKNOWN = 0x00             // PC reply type for unsupported commands
+};
+
+// Flags in the CMD_PROTOCOL_VERSION reply
+#define FBAC_FEATURE_INPUTS 0x01 // the PC app accepts CMD_INPUTS
+
+#define FBAC_MAX_BUTTONS 128
+#define FBAC_MAX_AXES 8
+#define FBAC_INPUTS_MAX_PAYLOAD (3 + FBAC_MAX_BUTTONS / 8 + 2 * FBAC_MAX_AXES)
+
+enum FbacInputStatus : uint8_t
+{
+  INPUTS_OFF = 0,        // no vJoy device selected for this board in the PC app
+  INPUTS_OK = 1,         // the PC app is feeding vJoy
+  INPUTS_NO_VJOY = 2,    // vJoy is not installed or not enabled
+  INPUTS_NO_DEVICE = 3,  // that vJoy device does not exist or another program has it
+  INPUTS_DAMAGED = 0xFF  // the frame arrived damaged, send it again
 };
 
 #endif

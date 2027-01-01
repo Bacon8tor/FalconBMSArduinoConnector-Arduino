@@ -1,13 +1,13 @@
 ---
 name: falcon-bms-arduino
-description: Write, wire and debug Arduino/ESP32 sketches that use the FalconBMSArduinoConnector (FBAC) library to drive home-cockpit hardware from Falcon BMS (or DCS F-16C through the FBAC PC app). Use whenever someone wants microcontroller code for an F-16 simpit or cockpit panel, such as a caution panel, Master Caution light, DED or PFL OLED, fuel flow display, RPM/FTIT/oil/hydraulic gauge, RWR or ECM lights, gear lights, UHF or IFF readout, or chaff/flare counter. Also use when a sketch includes FalconBMSArduinoConnector.h, or when FBAC won't connect, compile or update, even if the user never names the library.
+description: Write, wire and debug Arduino/ESP32 sketches that use the FalconBMSArduinoConnector (FBAC) library to drive home-cockpit hardware from Falcon BMS (or DCS F-16C through the FBAC PC app). Use whenever someone wants microcontroller code for an F-16 simpit or cockpit panel, such as a caution panel, Master Caution light, DED or PFL OLED, fuel flow display, RPM/FTIT/oil/hydraulic gauge, RWR or ECM lights, gear lights, UHF or IFF readout, chaff/flare counter, or a switch, button, encoder or pot panel that controls the sim. Also use when a sketch includes FalconBMSArduinoConnector.h, or when FBAC won't connect, compile or update, even if the user never names the library.
 ---
 
 # Falcon BMS Arduino projects
 
 FalconBMSArduinoConnector lets a sketch ask a Windows PC app (FBAC) for cockpit data over USB serial. The Arduino sends a request, the PC answers, and the sketch puts the value on LEDs, displays or gauges.
 
-Data flows **from the sim to the Arduino only**. The library cannot press buttons in the sim. See "Switches and buttons" below.
+Since library 0.8.0 the board can also send buttons and axes back, through vJoy on the PC. See "Switches and buttons" below.
 
 ## Workflow
 
@@ -71,7 +71,12 @@ void loop() {
 
 ## Switches and buttons
 
-For inputs, have the board act as a USB game controller and bind the buttons in BMS. This needs native USB: Pro Micro or Leonardo with the `Joystick` library (MHeironimus), or an ESP32-S2/S3 with a USB HID library. Uno, Nano and Mega can't do this directly. A Pro Micro can run FBAC on `Serial` and the joystick at the same time; the library's `Full_ICP_WITH_DED` example shows it.
+There are two ways. Both end with the user binding joystick buttons in BMS.
+
+- **vJoy, on any board** (library 0.8.0 or newer): `#include <FBAC_VJoy.h>`, `FBAC_VJoy vjoy(bms);`, then `vjoy.setButton(...)` and `vjoy.update()` every loop. The FBAC app feeds a vJoy virtual joystick. Use this for Uno, Nano, Mega, ESP32 and I2C slaves. Start from the `VJoy_Inputs` example; calls are in `references/api.md`. The user must install vJoy, give the device enough buttons in Configure vJoy (it starts with 8), and pick the device on the board's tab in FBAC.
+- **USB joystick, on boards with native USB**: Pro Micro or Leonardo with the `Joystick` library (MHeironimus), or an ESP32-S2/S3 with a USB HID library. Needs nothing on the PC. It runs next to FBAC on `Serial`; see `Full_ICP_WITH_DED`.
+
+Read encoders in an interrupt, as `VJoy_Inputs` does: every request to the PC blocks the loop for a few milliseconds, and polling would miss steps.
 
 ## Telling the user how to connect
 

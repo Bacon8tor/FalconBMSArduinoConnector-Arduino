@@ -11,6 +11,7 @@ FalconBMSArduinoConnector::FalconBMSArduinoConnector()
       blinkBits(0),
       instrLight(0),
       connected(false),
+      features(0),
       consecutiveFailures(0),
       lastPingMs(0),
       requestTimeoutMs(250)
@@ -41,6 +42,7 @@ void FalconBMSArduinoConnector::markDisconnected()
 {
   connected = false;
   protocolVersion = 0;
+  features = 0;
   consecutiveFailures = 0;
   lastPingMs = millis();
 }
@@ -60,6 +62,7 @@ void FalconBMSArduinoConnector::update()
         connected = true;
         consecutiveFailures = 0;
         protocolVersion = 0;
+        features = 0;
         lastSerialActivity = now;
         break;
       }
@@ -178,13 +181,30 @@ void FalconBMSArduinoConnector::drainInput()
     _serial->read();
 }
 
-FalconBMSArduinoConnector::RequestResult FalconBMSArduinoConnector::request(uint8_t cmd, bool force)
+FalconBMSArduinoConnector::RequestResult FalconBMSArduinoConnector::request(uint8_t cmd, bool force, const uint8_t *payload, uint8_t payloadLength)
 {
   if (!connected && !force)
     return REQ_FAIL;
 
   drainInput();
-  _serial->write(cmd);
+  if (payload)
+  {
+    // One write for the whole frame: an I2C slave has to know where it ends
+    uint8_t sum = cmd + payloadLength;
+    buffer[0] = cmd;
+    buffer[1] = payloadLength;
+    for (uint8_t i = 0; i < payloadLength; i++)
+    {
+      buffer[2 + i] = payload[i];
+      sum += payload[i];
+    }
+    buffer[2 + payloadLength] = sum;
+    _serial->write(buffer, payloadLength + 3);
+  }
+  else
+  {
+    _serial->write(cmd);
+  }
   RequestResult result = waitForPacket(cmd);
 
   if (result == REQ_FAIL)
@@ -203,6 +223,16 @@ FalconBMSArduinoConnector::RequestResult FalconBMSArduinoConnector::request(uint
 const uint8_t *FalconBMSArduinoConnector::relayRequest(uint8_t cmd, uint8_t &length)
 {
   if (request(cmd) == REQ_FAIL)
+    return nullptr;
+  length = buffer[1] + 3;
+  return buffer;
+}
+
+const uint8_t *FalconBMSArduinoConnector::relayInputs(const uint8_t *payload, uint8_t payloadLength, uint8_t &length)
+{
+  if (!supportsInputs() || payloadLength > FBAC_INPUTS_MAX_PAYLOAD)
+    return nullptr;
+  if (request(CMD_INPUTS, false, payload, payloadLength) != REQ_OK)
     return nullptr;
   length = buffer[1] + 3;
   return buffer;
@@ -433,6 +463,7 @@ void FalconBMSArduinoConnector::handlePacket(uint8_t type, uint8_t *data, uint8_
     break;
   case CMD_PROTOCOL_VERSION:
     protocolVersion = (len >= 1 && data[0] >= 1) ? data[0] : 1;
+    features = len >= 2 ? data[1] : 0;
     break;
   case CMD_ALL_LIGHTS:
     if (len >= 16)

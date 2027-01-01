@@ -107,6 +107,7 @@ Needs library 0.7.0 or newer (`FBAC_I2C.h`). Only the master is on USB; it relay
 
 - **Master:** `FBAC_I2C_Master slaves(bms);`, in `setup()` `slaves.begin(); slaves.addSlave(0x10);` (up to 8), and `slaves.update();` after `bms.update()` on every pass. Keep its loop under about 100 ms, because slave requests time out after 250 ms.
 - **Slave:** a normal sketch with `FBAC_I2C_Slave i2cLink(0x10);`, `i2cLink.begin();` and `bms.begin(i2cLink);` in place of `Serial`. Don't name it `link`; that clashes on ESP32. The slave's `Serial` is free for debug prints, unlike on the master. `i2cLink.isMasterOnline()` tells a wiring fault from a missing PC.
+- Switches on a slave work with `FBAC_VJoy` as on any board, if master and slaves all have library 0.8.0 or newer. They share the master's vJoy device, so use different button numbers. Example: `I2C_Slave_Switches`.
 - Connect SDA, SCL and GND on all boards, with one pair of 4.7k pull-ups to 5 V. Use a level shifter between 3.3 V and 5 V boards.
 - No I2C screen or expander on a slave's hardware I2C pins; use SPI there. On the master they can share the bus if the addresses differ.
 - Tested in simulation with Unos only. An ESP32 as a slave is untested, so prefer it as the master.
@@ -124,6 +125,7 @@ Needs library 0.7.0 or newer (`FBAC_I2C.h`). Only the master is on USB; it relay
 | `u8g2_DED was not declared` | `#define` below the include, or a 1309 define |
 | `multiple definition of u8g2_...` | Library included from more than one source file |
 | `redeclared as different kind of symbol` | A sketch name clashes with a library enum value |
+| vJoy buttons do nothing | No vJoy device picked on the board's tab in FBAC, FBAC too old to have that list, or the device has too few buttons in Configure vJoy |
 | Upload fails, port busy | Disconnect FBAC first |
 
 If the cause isn't clear, load a sketch that only shows `isConnected()` on the onboard LED. That separates link problems from panel problems.

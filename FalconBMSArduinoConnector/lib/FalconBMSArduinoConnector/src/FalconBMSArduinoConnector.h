@@ -41,6 +41,14 @@ public:
   // this object are updated too. Valid until the next request.
   const uint8_t *relayRequest(uint8_t cmd, uint8_t &length);
 
+  // Used by FBAC_VJoy.h and FBAC_I2C.h: sends button and axis states to the PC
+  // (payload as described in FBAC_Commands.h). Returns the raw reply like
+  // relayRequest(), or nullptr if none came or the PC app is too old.
+  const uint8_t *relayInputs(const uint8_t *payload, uint8_t payloadLength, uint8_t &length);
+
+  // True once the PC app has said that it accepts buttons and axes
+  bool supportsInputs() { return connected && (features & FBAC_FEATURE_INPUTS); }
+
   void update(); // Call in loop()
   void checkAllLights();
   void getLightBits(int lb);
@@ -300,6 +308,7 @@ private:
   uint8_t buffer[131];
 
   bool connected;
+  uint8_t features; // flags from the CMD_PROTOCOL_VERSION reply
   uint8_t consecutiveFailures;
   unsigned long lastPingMs;
   unsigned long requestTimeoutMs;
@@ -314,7 +323,7 @@ private:
     REQ_UNSUPPORTED = 2
   };
 
-  RequestResult request(uint8_t cmd, bool force = false);
+  RequestResult request(uint8_t cmd, bool force = false, const uint8_t *payload = nullptr, uint8_t payloadLength = 0);
   RequestResult waitForPacket(uint8_t expectedType);
   void drainInput();
   void markDisconnected();

@@ -6,6 +6,7 @@ Checked against library 0.6.0. Names are case-sensitive and exact.
 - [Lamps](#lamps): LightBits 1-3, blink, ECM
 - [Values](#values): engine, fuel, navigation, radios
 - [Text displays](#text-displays): DED and PFL
+- [Inputs](#inputs): buttons and axes through vJoy
 - [Version differences](#version-differences)
 
 ## Core
@@ -135,6 +136,19 @@ Before a signal's first reply its field is 0. Negative or oversized values can o
 | `getPFL()` | `pflLines[5][27]` |
 
 Five lines of 24 characters, null-terminated. The PC encodes inverse video as other characters: inverse letters arrive as lowercase, inverse symbols as codes above 127, and the selection arrows as `@`. So draw them with the library's fonts, which contain those glyphs. A stock font shows lowercase letters and gaps instead. Never use `toupper()` or trim the lines; it loses the inverse text or alignment.
+
+## Inputs
+
+Library **0.8+**, in its own header: `#include <FBAC_VJoy.h>`, then `FBAC_VJoy vjoy(bms);`.
+
+| Call | Purpose |
+|---|---|
+| `setButton(button, pressed)` | Button 1-128. Call every loop with the current state; contact bounce is handled. |
+| `pressButton(button)` | One timed press, for encoder clicks. Clicks are queued. Not for a button that also uses `setButton`. Not from an interrupt. |
+| `setAxis(axis, value, max)` | `FBAC_AXIS_X` `_Y` `_Z` `_RX` `_RY` `_RZ` `_SLIDER1` `_SLIDER2`. `max` defaults to the `analogRead` maximum (1023, ESP32 4095). |
+| `update()` | Sends changes. Every `loop()`, after `bms.update()`. |
+| `isReady()` | The PC feeds vJoy with this board's inputs. |
+| `status()` | Why not: `INPUTS_OFF` (no device picked in FBAC, or FBAC too old), `INPUTS_NO_VJOY`, `INPUTS_NO_DEVICE`. |
 
 ## Version differences
 
