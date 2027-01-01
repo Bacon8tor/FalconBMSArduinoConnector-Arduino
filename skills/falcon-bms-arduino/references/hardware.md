@@ -103,7 +103,7 @@ Call `lc.shutdown(0, false)` and `lc.setIntensity(0, 8)` in `setup()`. Digit ord
 
 ## Several Arduinos on one USB cable
 
-Needs a library version that has `FBAC_I2C.h`. Only the master is on USB; it relays each slave's requests to the PC. Examples: `I2C_Master`, `I2C_Slave_CautionPanel`, `I2C_Slave_Monitor` (wiring check).
+Needs library 0.7.0 or newer (`FBAC_I2C.h`). Only the master is on USB; it relays each slave's requests to the PC. Examples: `I2C_Master`, `I2C_Slave_CautionPanel`, `I2C_Slave_Monitor` (wiring check).
 
 - **Master:** `FBAC_I2C_Master slaves(bms);`, in `setup()` `slaves.begin(); slaves.addSlave(0x10);` (up to 8), and `slaves.update();` after `bms.update()` on every pass. Keep its loop under about 100 ms, because slave requests time out after 250 ms.
 - **Slave:** a normal sketch with `FBAC_I2C_Slave i2cLink(0x10);`, `i2cLink.begin();` and `bms.begin(i2cLink);` in place of `Serial`. Don't name it `link`; that clashes on ESP32. The slave's `Serial` is free for debug prints, unlike on the master. `i2cLink.isMasterOnline()` tells a wiring fault from a missing PC.

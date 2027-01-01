@@ -27,7 +27,7 @@ platform = atmelavr
 board = uno
 framework = arduino
 lib_deps =
-    bacon8tor/FalconBMSArduinoConnector @ ^0.6.0
+    bacon8tor/FalconBMSArduinoConnector @ ^0.7.0
     ; olikraus/U8g2 @ ^2.36.12      ; add for OLED displays
     ; fastled/FastLED @ ^3.10.1     ; add for WS2812 LEDs
 ```
